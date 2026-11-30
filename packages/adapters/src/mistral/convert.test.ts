@@ -156,6 +156,45 @@ describe('mapMistralOcrResponseToParsedDocument unit cases', () => {
     expect('text_index_unit' in parsed).toBe(false);
   });
 
+  test('links page word scores to the block whose markdown contains them', () => {
+    const markdown = '# Claim form\n\nInsured name Edita';
+    const parsed = mapMistralOcrResponseToParsedDocument({
+      documentId: 'doc',
+      expectedPages: 1,
+      payload: {
+        pages: [
+          {
+            markdown,
+            blocks: [
+              { type: 'title', content: '# Claim form' },
+              { type: 'text', content: 'Insured name Edita' },
+            ],
+            confidence_scores: {
+              word_confidence_scores: [
+                { text: '#', start_index: 0, confidence: 0.99 },
+                { text: ' Claim', start_index: 1, confidence: 0.98 },
+                { text: ' form', start_index: 7, confidence: 0.97 },
+                { text: 'Insured', start_index: 14, confidence: 0.95 },
+                { text: ' name', start_index: 21, confidence: 0.9 },
+                { text: ' Edita', start_index: 26, confidence: 0.4 },
+              ],
+            },
+          },
+        ],
+      },
+    });
+
+    const childrenOf = (blockId: string) =>
+      parsed.relations
+        .filter((relation) => relation.type === 'contains' && relation.from_id === blockId)
+        .map((relation) => parsed.elements.find((element) => element.id === relation.to_id))
+        .map((element) => (element?.kind === 'text' ? element.text.trim() : undefined));
+
+    expect(childrenOf('mistral-1-block-0')).toEqual(['#', 'Claim', 'form']);
+    expect(childrenOf('mistral-1-block-1')).toEqual(['Insured', 'name', 'Edita']);
+    expect(ParsedDocumentSchema.safeParse(parsed).success).toBe(true);
+  });
+
   test('uses plain text without table placeholders and avoids false word spans', () => {
     const tableContent = '<table><tr><td>same</td></tr></table>';
     const nativeText = '[table-a.html](table-a.html)\n[table-b.html](table-b.html)\nafter';

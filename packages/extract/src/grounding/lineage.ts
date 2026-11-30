@@ -513,6 +513,7 @@ function materializeEvidence(
         value: {
           elementId: citation.element_id,
           tableCellId: cell.id,
+          pageNumber: citation.page_number,
           rowIndex: cell.row_index,
           columnIndex: cell.column_index,
           geometryGranularity: 'unavailable',

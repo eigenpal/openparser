@@ -1,5 +1,13 @@
 # @openparser/extract
 
+## 1.0.32
+
+### Patch Changes
+
+- 3aae34a: Mistral OCR documents now link every scored word to the block it belongs to, so word-level recognition confidence is available per paragraph, heading and table. Lineage for table cells without their own coordinates now records the page they were read from.
+- @openparser/lineage@1.0.32
+  - @openparser/schema@1.0.32
+
 ## 1.0.31
 
 ### Patch Changes

@@ -150,6 +150,11 @@ export function mapMistralOcrResponseToParsedDocument(
       height
     );
     let blockTextCursor = 0;
+    // Where each block sits in the provider's page markdown, so word scores
+    // (whose offsets target that markdown) can be attached to their block.
+    const nativeMarkdown = String(page.markdown ?? '');
+    const blockNativeRanges: NativeBlockRange[] = [];
+    let nativeCursor = 0;
 
     for (let blockIndex = 0; blockIndex < blocks.length; blockIndex++) {
       const block = blocks[blockIndex]!;
@@ -162,6 +167,11 @@ export function mapMistralOcrResponseToParsedDocument(
       const content = tableContent ?? rawContent;
       const locations = blockGeometry(block, pageNumber, width, height);
       const confidence = confidenceFromContainer(block.confidence_scores);
+      const nativeStart = rawContent ? nativeMarkdown.indexOf(rawContent, nativeCursor) : -1;
+      if (nativeStart >= 0) {
+        nativeCursor = nativeStart + rawContent.length;
+        blockNativeRanges.push({ id, start: nativeStart, end: nativeCursor });
+      }
       const common = {
         id,
         locations,
@@ -253,7 +263,9 @@ export function mapMistralOcrResponseToParsedDocument(
       pageText[pageIndex]!,
       pageTextOffsets[pageIndex]!,
       pageElementIds,
-      elements
+      elements,
+      relations,
+      blockNativeRanges
     );
 
     const pageConfidence = readPageConfidence(page.confidence_scores);
@@ -361,7 +373,9 @@ function addWordConfidenceElements(
   pageText: string,
   pageTextOffset: number,
   pageElementIds: string[],
-  elements: DocumentElement[]
+  elements: DocumentElement[],
+  relations: DocumentRelation[],
+  blockNativeRanges: NativeBlockRange[]
 ): void {
   const scores =
     page.confidence_scores && typeof page.confidence_scores === 'object'
@@ -407,8 +421,18 @@ function addWordConfidenceElements(
       },
     });
     pageElementIds.push(id);
+    if (nativeStart !== undefined) {
+      // The offset may point at the word's leading space; locate the word itself.
+      const wordStart = nativeStart + (word.length - word.trimStart().length);
+      const parent = blockNativeRanges.find(
+        (range) => wordStart >= range.start && wordStart < range.end
+      );
+      if (parent) relations.push({ type: 'contains', from_id: parent.id, to_id: id });
+    }
   }
 }
+
+type NativeBlockRange = { id: string; start: number; end: number };
 
 function addTableWordConfidenceElements(
   page: Record<string, unknown>,
