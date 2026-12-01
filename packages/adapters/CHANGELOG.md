@@ -1,5 +1,12 @@
 # @openparser/adapters
 
+## 1.0.33
+
+### Patch Changes
+
+- 57c9f93: Azure Document Intelligence: keep polling when a single poll request times out or drops its connection, instead of ending the job as indeterminate. This also covers a connection that drops while the poll response is being read. The job is reported indeterminate only after three poll failures in a row.
+- @openparser/schema@1.0.33
+
 ## 1.0.32
 
 ### Patch Changes

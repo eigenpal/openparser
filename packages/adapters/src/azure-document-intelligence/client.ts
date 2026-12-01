@@ -18,6 +18,8 @@ export const AZURE_DI_DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 export const AZURE_DI_DEFAULT_POLL_TIMEOUT_MS = 180_000;
 export const AZURE_DI_DEFAULT_POLL_INTERVAL_MS = 2_000;
 export const AZURE_DI_MAX_RETRY_AFTER_MS = 60_000;
+/** Poll requests that may fail in a row (timeout or dropped connection) before the job is indeterminate. */
+export const AZURE_DI_MAX_CONSECUTIVE_POLL_FAILURES = 3;
 /** Azure rejects images whose width or height exceeds this many pixels. */
 export const AZURE_DI_MAX_IMAGE_SIDE_PX = 10_000;
 
@@ -184,13 +186,15 @@ async function withRequestTimeout<T>(
   }
 }
 
+const UNREADABLE_BODY_MESSAGE = 'Azure Document Intelligence response body unreadable';
+
 async function readBoundedJson(
   response: Response,
   maxBytes: number
 ): Promise<Record<string, unknown>> {
   const body = await readBoundedResponseText(response, maxBytes);
   if (body.readFailed) {
-    throw new AzureDiError('Azure Document Intelligence response body unreadable', true);
+    throw new AzureDiError(UNREADABLE_BODY_MESSAGE, true);
   }
   if (body.truncated) {
     throw new AzureDiError('Azure Document Intelligence response exceeded size limit', true);
@@ -438,6 +442,8 @@ export function createHttpAzureDiClient(options: HttpAzureDiClientOptions): {
       let lastUpdatedDateTime: string | undefined;
       let lastStatus: string | undefined;
       let pollCount = 0;
+      let pollAttempts = 0;
+      let consecutivePollFailures = 0;
       let nextPollDelayMs = 0;
 
       while (true) {
@@ -450,6 +456,7 @@ export function createHttpAzureDiClient(options: HttpAzureDiClientOptions): {
         }
 
         await sleep(nextPollDelayMs, input.signal);
+        pollAttempts += 1;
 
         let pollResponse: Response;
         try {
@@ -464,17 +471,22 @@ export function createHttpAzureDiClient(options: HttpAzureDiClientOptions): {
               }),
             requestTimeoutMs,
             input.signal,
-            `poll resultId=${resultId} poll=${pollCount + 1}`
+            `poll resultId=${resultId} poll=${pollAttempts}`
           );
         } catch (error) {
-          if (error instanceof AzureDiError) {
-            if (input.signal?.aborted) {
-              throw new AzureDiError('Azure Document Intelligence request aborted', false);
-            }
-            throw new AzureDiError(error.message, error.retryable, true);
-          }
           if (input.signal?.aborted) {
             throw new AzureDiError('Azure Document Intelligence request aborted', false);
+          }
+          // Polling reads an analysis Azure already accepted, so a dropped connection
+          // or a slow response is safe to retry. Giving up on the first one turns a
+          // network blip into an indeterminate job.
+          consecutivePollFailures += 1;
+          if (consecutivePollFailures < AZURE_DI_MAX_CONSECUTIVE_POLL_FAILURES) {
+            nextPollDelayMs = pollIntervalMs;
+            continue;
+          }
+          if (error instanceof AzureDiError) {
+            throw new AzureDiError(error.message, error.retryable, true);
           }
           throw new AzureDiError(
             error instanceof Error ? error.message : 'Azure Document Intelligence poll failed',
@@ -485,6 +497,7 @@ export function createHttpAzureDiClient(options: HttpAzureDiClientOptions): {
         pollCount += 1;
 
         if (isRetryableStatus(pollResponse.status)) {
+          consecutivePollFailures = 0;
           nextPollDelayMs = retryAfterMs(pollResponse.headers) ?? pollIntervalMs;
           continue;
         }
@@ -508,11 +521,24 @@ export function createHttpAzureDiClient(options: HttpAzureDiClientOptions): {
         try {
           operation = await readBoundedJson(pollResponse, maxResponseBytes);
         } catch (error) {
+          if (input.signal?.aborted) {
+            throw new AzureDiError('Azure Document Intelligence request aborted', false);
+          }
+          // A connection dropped mid-body is the same blip as one dropped before the
+          // headers. Oversized or invalid bodies are not, so they still fail here.
+          if (error instanceof AzureDiError && error.message === UNREADABLE_BODY_MESSAGE) {
+            consecutivePollFailures += 1;
+            if (consecutivePollFailures < AZURE_DI_MAX_CONSECUTIVE_POLL_FAILURES) {
+              nextPollDelayMs = pollIntervalMs;
+              continue;
+            }
+          }
           if (error instanceof AzureDiError) {
             throw new AzureDiError(error.message, error.retryable, true);
           }
           throw error;
         }
+        consecutivePollFailures = 0;
         const status = operation.status;
         const updated =
           typeof operation.lastUpdatedDateTime === 'string'

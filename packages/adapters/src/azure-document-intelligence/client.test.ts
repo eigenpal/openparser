@@ -156,6 +156,132 @@ describe('createHttpAzureDiClient', () => {
     ).rejects.toThrow('stalled after 5ms without progress');
   });
 
+  test('keeps polling after a poll request times out or drops the connection', async () => {
+    let pollCalls = 0;
+    const client = createHttpAzureDiClient({
+      endpoint: 'https://azure.test',
+      apiKey: 'test-key',
+      pollIntervalMs: 1,
+      pollTimeoutMs: 5_000,
+      requestTimeoutMs: 20,
+      fetchImpl: async (_url, init) => {
+        if (init?.method === 'POST') return okSubmitResponse();
+        pollCalls += 1;
+        if (pollCalls === 1) return new Promise<Response>(() => {});
+        if (pollCalls === 2) throw new Error('The socket connection was closed unexpectedly.');
+        return succeededPoll('2026-06-25T15:00:04Z', LAYOUT_ANALYZE_RESULT);
+      },
+    });
+
+    const output = await client.parse({
+      bytes: tinyPngBytes(),
+      mediaType: 'image/png',
+      documentId: 'doc-1',
+      modelId: 'prebuilt-layout',
+      outputContentFormat: 'markdown',
+    });
+
+    expect(pollCalls).toBe(3);
+    expect(output.canonical.markdown).toBe('hello');
+  });
+
+  test('reports an ambiguous outcome when poll requests keep failing', async () => {
+    let pollCalls = 0;
+    const client = createHttpAzureDiClient({
+      endpoint: 'https://azure.test',
+      apiKey: 'test-key',
+      pollIntervalMs: 1,
+      pollTimeoutMs: 5_000,
+      fetchImpl: async (_url, init) => {
+        if (init?.method === 'POST') return okSubmitResponse();
+        pollCalls += 1;
+        throw new Error('The socket connection was closed unexpectedly.');
+      },
+    });
+
+    const error = await client
+      .parse({
+        bytes: tinyPngBytes(),
+        mediaType: 'image/png',
+        documentId: 'doc-1',
+        modelId: 'prebuilt-layout',
+        outputContentFormat: 'markdown',
+      })
+      .catch((caught: unknown) => caught);
+
+    expect(pollCalls).toBe(3);
+    expect(error).toBeInstanceOf(AzureDiError);
+    expect((error as AzureDiError).dispatchAmbiguous).toBe(true);
+    expect((error as AzureDiError).retryable).toBe(true);
+  });
+
+  test('keeps polling after the connection drops while reading a poll response', async () => {
+    let pollCalls = 0;
+    const client = createHttpAzureDiClient({
+      endpoint: 'https://azure.test',
+      apiKey: 'test-key',
+      pollIntervalMs: 1,
+      pollTimeoutMs: 5_000,
+      fetchImpl: async (_url, init) => {
+        if (init?.method === 'POST') return okSubmitResponse();
+        pollCalls += 1;
+        if (pollCalls === 1) {
+          const droppedBody = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.error(new Error('connection reset'));
+            },
+          });
+          return new Response(droppedBody, { status: 200 });
+        }
+        return succeededPoll('2026-06-25T15:00:04Z', LAYOUT_ANALYZE_RESULT);
+      },
+    });
+
+    const output = await client.parse({
+      bytes: tinyPngBytes(),
+      mediaType: 'image/png',
+      documentId: 'doc-1',
+      modelId: 'prebuilt-layout',
+      outputContentFormat: 'markdown',
+    });
+
+    expect(pollCalls).toBe(2);
+    expect(output.canonical.markdown).toBe('hello');
+  });
+
+  test('stops retrying polls as soon as the job is cancelled', async () => {
+    const controller = new AbortController();
+    let pollCalls = 0;
+    const client = createHttpAzureDiClient({
+      endpoint: 'https://azure.test',
+      apiKey: 'test-key',
+      pollIntervalMs: 1,
+      pollTimeoutMs: 5_000,
+      fetchImpl: async (_url, init) => {
+        if (init?.method === 'POST') return okSubmitResponse();
+        pollCalls += 1;
+        controller.abort();
+        throw new Error('The socket connection was closed unexpectedly.');
+      },
+    });
+
+    const error = await client
+      .parse({
+        bytes: tinyPngBytes(),
+        mediaType: 'image/png',
+        documentId: 'doc-1',
+        modelId: 'prebuilt-layout',
+        outputContentFormat: 'markdown',
+        signal: controller.signal,
+      })
+      .catch((caught: unknown) => caught);
+
+    expect(pollCalls).toBe(1);
+    expect(error).toBeInstanceOf(AzureDiError);
+    expect((error as AzureDiError).message).toContain('aborted');
+    expect((error as AzureDiError).dispatchAmbiguous).toBe(false);
+  });
+
   test('classifies HTTP 503 poll responses as retryable until success', async () => {
     let pollCalls = 0;
     const client = createHttpAzureDiClient({

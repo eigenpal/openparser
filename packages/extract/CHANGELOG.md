@@ -1,5 +1,12 @@
 # @openparser/extract
 
+## 1.0.33
+
+### Patch Changes
+
+- @openparser/lineage@1.0.33
+  - @openparser/schema@1.0.33
+
 ## 1.0.32
 
 ### Patch Changes
