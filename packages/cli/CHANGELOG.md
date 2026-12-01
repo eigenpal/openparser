@@ -1,5 +1,11 @@
 # @openparser/cli
 
+## 1.0.34
+
+### Patch Changes
+
+- @openparser/sdk@1.0.34
+
 ## 1.0.33
 
 ### Patch Changes

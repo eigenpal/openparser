@@ -377,6 +377,10 @@ export function createHttpAzureDiClient(options: HttpAzureDiClientOptions): {
                 },
                 body: input.bytes,
                 signal: requestSignal,
+                // A pooled connection Azure already closed fails the upload
+                // mid-send, and a resend could bill twice. A fresh connection
+                // per submit avoids that for one extra handshake.
+                keepalive: false,
               }),
             requestTimeoutMs,
             input.signal,

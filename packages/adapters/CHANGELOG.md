@@ -1,5 +1,12 @@
 # @openparser/adapters
 
+## 1.0.34
+
+### Patch Changes
+
+- b2cf882: Azure Document Intelligence: send each document on a fresh connection, so a pooled connection that Azure already closed no longer fails the upload and leaves the job indeterminate.
+- @openparser/schema@1.0.34
+
 ## 1.0.33
 
 ### Patch Changes

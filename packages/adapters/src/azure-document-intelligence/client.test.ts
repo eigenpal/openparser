@@ -133,6 +133,33 @@ describe('createHttpAzureDiClient', () => {
     expect(output.canonical.markdown).toBe('hello');
   });
 
+  test('submits each document on a fresh connection', async () => {
+    const submitInits: RequestInit[] = [];
+    const client = createHttpAzureDiClient({
+      endpoint: 'https://azure.test',
+      apiKey: 'test-key',
+      pollIntervalMs: 1,
+      fetchImpl: async (_url, init) => {
+        if (init?.method === 'POST') {
+          submitInits.push(init);
+          return okSubmitResponse();
+        }
+        return succeededPoll('2026-06-25T15:00:04Z', LAYOUT_ANALYZE_RESULT);
+      },
+    });
+
+    await client.parse({
+      bytes: tinyPngBytes(),
+      mediaType: 'image/png',
+      documentId: 'doc-1',
+      modelId: 'prebuilt-layout',
+      outputContentFormat: 'markdown',
+    });
+
+    expect(submitInits).toHaveLength(1);
+    expect(submitInits[0]!.keepalive).toBe(false);
+  });
+
   test('fails when polling stops making progress', async () => {
     const client = createHttpAzureDiClient({
       endpoint: 'https://azure.test',

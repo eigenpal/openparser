@@ -6,7 +6,7 @@ import platform
 import sys
 
 SDK_LANGUAGE = "python"
-SDK_VERSION = "1.0.33"
+SDK_VERSION = "1.0.34"
 
 
 def _detect_runtime() -> str:
