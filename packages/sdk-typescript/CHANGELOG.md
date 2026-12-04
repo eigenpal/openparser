@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.36
+
+### Minor Changes
+
+- 34e0789: GLM-OCR is retired: requests for `glm-ocr` fail with `422 unsupported_ocr_model` and the message "glm-ocr was retired on 2026-12-03. Use paddleocr-vl-1.6 or paddleocr-vl-1.8.", and the SDK types no longer list `glm-ocr`.
+
 ## 1.0.35
 
 ### Minor Changes

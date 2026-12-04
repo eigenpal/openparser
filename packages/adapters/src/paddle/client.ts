@@ -180,7 +180,7 @@ export type HttpHpsClientOptions = {
 
 /** Must expire before the 900s gateway/ALB deadlines so local timeout bisection wins. */
 export const HPS_PARSE_TIMEOUT_MS = 870_000;
-/** Set to "1" on a 504 from a gateway that stopped at its own bounded deadline (GLM-OCR). */
+/** Set to "1" on a 504 from a gateway that stopped at its own bounded deadline. */
 export const HPS_DEADLINE_HEADER = 'x-openparser-deadline-exceeded';
 export const HPS_PDF_CHUNK_PAGES = 16;
 export const HPS_PDF_CHUNK_TIMEOUT_MS = 300_000;
@@ -430,8 +430,8 @@ async function requestLayoutResult(input: LayoutRequestInput): Promise<Record<st
     throw new HpsOverloadError(`HPS overload HTTP ${response.status}`);
   }
   if (response.status === 504) {
-    // The GLM gateway gives up on its own bounded deadline before ours fires
-    // and says so; that proves a smaller range may help, like our own timeout.
+    // A gateway that stops at its own bounded deadline before ours fires and
+    // says so proves a smaller range may help, like our own timeout.
     // A bare 504 (ALB, Paddle) does not.
     const gatewayDeadline = response.headers.get(HPS_DEADLINE_HEADER) === '1';
     throw new HpsRequestTimeoutError(input.timeoutMs, gatewayDeadline);

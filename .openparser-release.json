@@ -1,48 +1,48 @@
 {
-  "version": "1.0.35",
-  "sourceSha": "49346a2610db7e274c25e0ebf7026a34eb6cb4e5",
-  "preparedSha": "605d47c5b657dd88c174b3ffec2b812433eb5f5f",
-  "artifactRunId": "47345427849",
+  "version": "1.0.36",
+  "sourceSha": "8667ca87863b255c4093846df0c3ac886d7db2f1",
+  "preparedSha": "bb712c38a2f9718972b4ef42a26431a1aa715d21",
+  "artifactRunId": "47423217767",
   "artifacts": {
     "@openparser/schema": {
       "kind": "npm",
-      "file": "openparser-schema-1.0.35.tgz",
-      "digest": "sha512-AFSyAi9qdoX//XcpByD6iJxcs3jQRZvvvuTiuIbnkgDZGEdMU/1eYMvszMKUrMdDAA2x4wZi8Cq+KcfClE5dkw=="
+      "file": "openparser-schema-1.0.36.tgz",
+      "digest": "sha512-3xOKGFArHU/Y6c0ZF8OmK16Y+IzQ+gG1EWniBP1SyDuooBzLWn4/B0KDH2f8U8pTXPXrKDHEUHoboqH6ko5xEw=="
     },
     "@openparser/lineage": {
       "kind": "npm",
-      "file": "openparser-lineage-1.0.35.tgz",
-      "digest": "sha512-zgDYC1Gj3c3H5TwwhBRXEKBhHhD94JOmL5kgTpMpZfmhkUKOi4YrxeGRJiyCoMtrWprgd1RuJG4JoiPJbHon3Q=="
+      "file": "openparser-lineage-1.0.36.tgz",
+      "digest": "sha512-T02mK1VnYZVWwiN0IsKEIaRVQFV7XMHBQoy1m7RO4hLynBl6vzhFbsWSYAysLSq8srMpHjFEkrdtvPmWH+z/pA=="
     },
     "@openparser/extract": {
       "kind": "npm",
-      "file": "openparser-extract-1.0.35.tgz",
-      "digest": "sha512-MRrt8ERHhBy3hqHbtimr7VBhwXy533JSVZuhiA8ex1cNrBGZNxtVA9oZvbxLzfRPPZXehU7Bm0tRUEPogKL1pA=="
+      "file": "openparser-extract-1.0.36.tgz",
+      "digest": "sha512-f+3xmlScZBgZqaoaIH7Z1oPNfSumGTDBIQ3eWhxF5jSvQexMDTaO+s6w5R8q6EnJ9iIDbRLh+05Asi/UCUxLnA=="
     },
     "@openparser/adapters": {
       "kind": "npm",
-      "file": "openparser-adapters-1.0.35.tgz",
-      "digest": "sha512-V82tc8WqG9pNTL5Qwe9d5w2cASInaYfV0f/ezF5gl/y/kVIBs2sX3vnyb9JTlQK22YfTIQSg0MT+qIrtkTdgcw=="
+      "file": "openparser-adapters-1.0.36.tgz",
+      "digest": "sha512-05VJT9gSFMZQ4zlVoV84u+nX2GSknW5PUdWSm2PqTlSrP6sia5w6MjwMiwudaTOO0w4JgXn1GXjYFowFMZHbNA=="
     },
     "@openparser/sdk": {
       "kind": "npm",
-      "file": "openparser-sdk-1.0.35.tgz",
-      "digest": "sha512-icbVDihUbjdyAg12c3uInwqkQlodO6SAaGT0KTkIt6pxnrtOwcAJMiLP3l7Meo3LNnwTZmDPxHsMixdwepAtpA=="
+      "file": "openparser-sdk-1.0.36.tgz",
+      "digest": "sha512-z7Q7wnLphK4SJCwmkXSS2jvX3FQXaUI6wtF4L7ov2se48xJehUt+v2Pj40RcKjXBZTDMvtx5hBwvpA1v0FXbmA=="
     },
     "@openparser/cli": {
       "kind": "npm",
-      "file": "openparser-cli-1.0.35.tgz",
-      "digest": "sha512-2a0DxCWfC7cin+M5cvor7ns6JMMnXgfI4buZrmpl5IPk9++wBIQXfMdyC21jFJ3sd31DJEBLbc0G2mSwkHmmIw=="
+      "file": "openparser-cli-1.0.36.tgz",
+      "digest": "sha512-W4MC/Ud2gpwD5Qz3mpKm+Vi8OxR97hHnItPKwKbhYOi+/OPeRVY+MY5LqZB61KZylf2ewYfdi52eotEkQ8biDA=="
     },
     "openparser-sdk-wheel": {
       "kind": "pypi",
-      "file": "openparser_sdk-1.0.35-py3-none-any.whl",
-      "digest": "30c10458cd2be2e48300fa5b1a546cc3b813f1f196164cdc264aafd5dc903770"
+      "file": "openparser_sdk-1.0.36-py3-none-any.whl",
+      "digest": "68a94c913e083193550ff4b27ba11e693b36efc5f6e6f39289e19df2f63737e4"
     },
     "openparser-sdk-sdist": {
       "kind": "pypi",
-      "file": "openparser_sdk-1.0.35.tar.gz",
-      "digest": "a6a047aadd5d0f97082912d2413241032bbf5933335c4799e375b34e606ac8f2"
+      "file": "openparser_sdk-1.0.36.tar.gz",
+      "digest": "783e3744cbc77bd8dc506832cb8641f089d54c285fb23c92e02c28c2f79e4a3d"
     }
   }
 }

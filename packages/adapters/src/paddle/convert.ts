@@ -51,7 +51,7 @@ export type MapLayoutResultsInput = {
   version?: string;
   /**
    * Provenance provider and element-id segment. Defaults to Baidu / `paddle`;
-   * other models served behind the HPS contract (GLM-OCR) name themselves.
+   * other models served behind the HPS contract can name themselves.
    */
   provider?: string;
   elementIdPrefix?: string;
