@@ -1,5 +1,11 @@
 # @openparser/adapters
 
+## 1.0.35
+
+### Patch Changes
+
+- @openparser/schema@1.0.35
+
 ## 1.0.34
 
 ### Patch Changes

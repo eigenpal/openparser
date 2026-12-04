@@ -6,6 +6,7 @@
  */
 export const HOSTED_OCR_MODEL_IDS = [
   'paddleocr-vl-1.6',
+  'paddleocr-vl-1.8',
   'glm-ocr',
   'mistral-ocr-4-1',
   'mistral-ocr-3',
@@ -41,6 +42,32 @@ export const DEFAULT_HOSTED_LLM_MODEL_ID = 'openai/gpt-6-luna' as const;
  * Output: Markdown + boxes.
  */
 export type PaddleocrVl16Options = {
+  /**
+   * Parse image blocks.
+   *
+   * Parse text inside images.
+   */
+  image_block_ocr?: boolean;
+  /**
+   * Chart recognition.
+   *
+   * Turn charts into structured content.
+   */
+  chart_recognition?: boolean;
+  /**
+   * Merge layout blocks.
+   *
+   * Merge nearby boxes for reading order.
+   */
+  merge_layout_blocks?: boolean;
+};
+
+/**
+ * Hosted `ocr_options` for `paddleocr-vl-1.8` (PaddleOCR-VL 1.8).
+ *
+ * Output: Markdown + boxes.
+ */
+export type PaddleocrVl18Options = {
   /**
    * Parse image blocks.
    *
@@ -382,6 +409,7 @@ export type MistralOcr4Options = MistralOcr41Options;
 /** Exact per-model hosted option types keyed by model id. */
 export type HostedOcrOptionsByModel = {
   'paddleocr-vl-1.6': PaddleocrVl16Options;
+  'paddleocr-vl-1.8': PaddleocrVl18Options;
   'glm-ocr': GlmOcrOptions;
   'mistral-ocr-4-1': MistralOcr41Options;
   'mistral-ocr-3': MistralOcr3Options;
@@ -445,6 +473,36 @@ export const HOSTED_OCR_MODEL_CATALOG_SUMMARY = {
     id: 'paddleocr-vl-1.6',
     label: 'PaddleOCR-VL 1.6',
     isDefault: true,
+    outputSummary: 'Markdown + boxes',
+    capabilities: {
+      parse: true,
+      extract_source: true,
+      markdown: true,
+      regions: true,
+      options: {
+        image_block_ocr: true,
+        chart_recognition: true,
+        merge_layout_blocks: true,
+      },
+    },
+    converter: {
+      elementKinds: ['text', 'table', 'figure', 'formula', 'stamp'] as const,
+      geometry: 'optional' as const,
+      assets: 'optional' as const,
+      textAnnotations: 'none' as const,
+    },
+  },
+  /**
+   * PaddleOCR-VL 1.8.
+   *
+   * Output summary: Markdown + boxes.
+   * Capabilities: parse=true, extract_source=true, markdown=true, regions=true.
+   * Converter elementKinds/geometry/assets describe a conservative upper bound — not guaranteed fields.
+   */
+  'paddleocr-vl-1.8': {
+    id: 'paddleocr-vl-1.8',
+    label: 'PaddleOCR-VL 1.8',
+    isDefault: false,
     outputSummary: 'Markdown + boxes',
     capabilities: {
       parse: true,

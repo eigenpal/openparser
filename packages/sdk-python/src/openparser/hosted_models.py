@@ -14,6 +14,7 @@ from typing_extensions import NotRequired
 
 HostedOcrModelId = Literal[
     "paddleocr-vl-1.6",
+    "paddleocr-vl-1.8",
     "glm-ocr",
     "mistral-ocr-4-1",
     "mistral-ocr-3",
@@ -28,6 +29,7 @@ HostedOcrModelId = Literal[
 
 HOSTED_OCR_MODEL_IDS: tuple[HostedOcrModelId, ...] = (
     "paddleocr-vl-1.6",
+    "paddleocr-vl-1.8",
     "glm-ocr",
     "mistral-ocr-4-1",
     "mistral-ocr-3",
@@ -46,6 +48,18 @@ DEFAULT_HOSTED_LLM_MODEL_ID: str = "openai/gpt-6-luna"
 
 class PaddleocrVl16Options(TypedDict):
     """Hosted ocr_options for paddleocr-vl-1.6 (PaddleOCR-VL 1.6).
+
+    Output: Markdown + boxes.
+    """
+    # Parse image blocks: Parse text inside images.
+    image_block_ocr: NotRequired[bool]
+    # Chart recognition: Turn charts into structured content.
+    chart_recognition: NotRequired[bool]
+    # Merge layout blocks: Merge nearby boxes for reading order.
+    merge_layout_blocks: NotRequired[bool]
+
+class PaddleocrVl18Options(TypedDict):
+    """Hosted ocr_options for paddleocr-vl-1.8 (PaddleOCR-VL 1.8).
 
     Output: Markdown + boxes.
     """
@@ -197,6 +211,7 @@ MistralOcr4Options = MistralOcr41Options
 # Mapping used by type checkers / docs; values are TypedDict types, not instances.
 HOSTED_OCR_OPTIONS_BY_MODEL: Mapping[HostedOcrModelId, type] = {
     "paddleocr-vl-1.6": PaddleocrVl16Options,
+    "paddleocr-vl-1.8": PaddleocrVl18Options,
     "glm-ocr": GlmOcrOptions,
     "mistral-ocr-4-1": MistralOcr41Options,
     "mistral-ocr-3": MistralOcr3Options,
@@ -214,6 +229,29 @@ HOSTED_OCR_MODEL_CATALOG_SUMMARY: dict[str, dict[str, Any]] = {
         "id": "paddleocr-vl-1.6",
         "label": "PaddleOCR-VL 1.6",
         "is_default": True,
+        "output_summary": "Markdown + boxes",
+        "capabilities": {
+            "parse": True,
+            "extract_source": True,
+            "markdown": True,
+            "regions": True,
+            "options": {
+                "image_block_ocr": True,
+                "chart_recognition": True,
+                "merge_layout_blocks": True,
+            },
+        },
+        "converter": {
+            "element_kinds": ("text", "table", "figure", "formula", "stamp"),
+            "geometry": "optional",
+            "assets": "optional",
+            "text_annotations": "none",
+        },
+    },
+    "paddleocr-vl-1.8": {
+        "id": "paddleocr-vl-1.8",
+        "label": "PaddleOCR-VL 1.8",
+        "is_default": False,
         "output_summary": "Markdown + boxes",
         "capabilities": {
             "parse": True,
@@ -468,6 +506,16 @@ def hosted_parse_request(
 
 @overload
 def hosted_parse_request(
+    ocr_model: Literal["paddleocr-vl-1.8"],
+    /,
+    *,
+    ocr_options: PaddleocrVl18Options | None = None,
+    file_id: str | None = None,
+    output_format: Literal["openparser@1", "raw"] | None = None,
+) -> dict[str, Any]: ...
+
+@overload
+def hosted_parse_request(
     ocr_model: Literal["glm-ocr"],
     /,
     *,
@@ -607,6 +655,7 @@ __all__ = [
     "DEFAULT_HOSTED_OCR_MODEL_ID",
     "DEFAULT_HOSTED_LLM_MODEL_ID",
     "PaddleocrVl16Options",
+    "PaddleocrVl18Options",
     "GlmOcrOptions",
     "MistralOcr41Options",
     "MistralOcr3Options",

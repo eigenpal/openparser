@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.35
+
+### Minor Changes
+
+- f41d698: The SDK types now list PaddleOCR-VL 1.8 (`paddleocr-vl-1.8`), Baidu's newest open-weight document parser, at the same page price and with the same options as PaddleOCR-VL 1.6, which stays the default. The hosted API reports it as `unavailable` in `GET /models/ocr` until its GPU fleet is switched on.
+
 ## 1.0.34
 
 No changes in this release.
