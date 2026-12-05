@@ -759,16 +759,17 @@ async function requestSplitPdfPages(input: {
   recordPageTimeout?: (range: HpsPdfChunkRange, attempt: number) => Promise<void>;
   signal?: AbortSignal;
 }): Promise<Record<string, unknown>[]> {
-  const midpoint = Math.ceil(input.pageIndexes.length / 2);
-  const left = await requestPdfPagesWithTimeoutBisect({
-    ...input,
-    pageIndexes: input.pageIndexes.slice(0, midpoint),
-  });
-  const right = await requestPdfPagesWithTimeoutBisect({
-    ...input,
-    pageIndexes: input.pageIndexes.slice(midpoint),
-  });
-  return [...left, ...right];
+  // Straight to single pages, not halves: a chunk times out because one or
+  // more pages are slow (dense pages where the VLM loops to its token cap),
+  // and every intermediate range that times out again costs another chunk
+  // timeout plus a deferred retry. Each page is checkpointed on its own.
+  const results: Record<string, unknown>[] = [];
+  for (const pageIndex of input.pageIndexes) {
+    results.push(
+      ...(await requestPdfPagesWithTimeoutBisect({ ...input, pageIndexes: [pageIndex] }))
+    );
+  }
+  return results;
 }
 
 function mergeLayoutResults(results: Record<string, unknown>[]): Record<string, unknown> {

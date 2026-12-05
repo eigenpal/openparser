@@ -1,5 +1,12 @@
 # @openparser/adapters
 
+## 1.0.37
+
+### Patch Changes
+
+- aa2bd8d: Dense pages parse much faster with the self-hosted PaddleOCR models. One hard-to-read region no longer holds up the rest of its page, and a page range that runs too long is retried page by page straight away, so a single difficult page can no longer delay a whole document by hours.
+- @openparser/schema@1.0.37
+
 ## 1.0.36
 
 ### Patch Changes
