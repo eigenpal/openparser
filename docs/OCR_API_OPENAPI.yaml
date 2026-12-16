@@ -412,6 +412,19 @@ components:
                   message: tenant has insufficient credits for admission
                   request_id: req_01h2example
                   retryable: false
+            paid_credits_required:
+              value:
+                error:
+                  code: paid_credits_required
+                  message: OCR model mistral-ocr-4-1 needs paid credits. Free credits run paddleocr-vl-1.6 and paddleocr-vl-1.8; top up credits to use other models.
+                  request_id: req_01h2example
+                  retryable: false
+                  details:
+                    ocr_models:
+                      - mistral-ocr-4-1
+                    free_ocr_models:
+                      - paddleocr-vl-1.6
+                      - paddleocr-vl-1.8
     IdempotencyConflict:
       description: Idempotency key reused with a different request
       content:

@@ -1,5 +1,13 @@
 # @openparser/extract
 
+## 1.0.38
+
+### Patch Changes
+
+- Updated dependencies [37e57d8]
+  - @openparser/lineage@1.0.38
+  - @openparser/schema@1.0.38
+
 ## 1.0.37
 
 ### Patch Changes

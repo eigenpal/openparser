@@ -1,6 +1,6 @@
 {
   "name": "@openparser/extract",
-  "version": "1.0.37",
+  "version": "1.0.38",
   "description": "Runtime-neutral grounded extraction algorithm: schema transforms, repair loop, citation resolution, and lineage production",
   "type": "module",
   "main": "./dist/index.js",
@@ -33,14 +33,14 @@
     "pack:smoke": "bun scripts/pack-smoke.ts"
   },
   "dependencies": {
-    "@openparser/lineage": "1.0.37",
-    "@openparser/schema": "1.0.37",
+    "@openparser/lineage": "1.0.38",
+    "@openparser/schema": "1.0.38",
     "ajv": "8.20.0",
     "ajv-formats": "^3.0.1",
     "zod": "^4.4.3"
   },
   "devDependencies": {
-    "esbuild": "0.25.12",
+    "esbuild": "0.28.2",
     "typescript": "^7.0.2"
   },
   "publishConfig": {

@@ -1,5 +1,11 @@
 # @openparser/lineage
 
+## 1.0.38
+
+### Minor Changes
+
+- 37e57d8: Use `createLineageIndex` to look up fields and trace their evidence across a lineage document without rebuilding the graph for each field.
+
 ## 1.0.37
 
 No changes in this release.

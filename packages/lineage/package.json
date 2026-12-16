@@ -1,6 +1,6 @@
 {
   "name": "@openparser/lineage",
-  "version": "1.0.37",
+  "version": "1.0.38",
   "description": "Zod schemas, validation, and helpers for lineage@1 complete data-derivation DAGs",
   "type": "module",
   "main": "./dist/index.js",
@@ -49,7 +49,7 @@
   },
   "devDependencies": {
     "@types/luxon": "3.7.6",
-    "esbuild": "0.25.12",
+    "esbuild": "0.28.2",
     "prettier": "3.9.10",
     "typescript": "^7.0.2"
   },

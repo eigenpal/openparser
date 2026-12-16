@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.38
+
+No changes in this release.
+
 ## 1.0.37
 
 No changes in this release.

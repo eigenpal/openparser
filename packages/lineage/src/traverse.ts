@@ -85,6 +85,12 @@ export function entityAncestors(doc: LineageDocument, entityId: string): string[
   return collectReachable(entityId, buildReverseEdges(doc));
 }
 
+/** Share one adjacency map across all traces of the same snapshot. */
+export function createAncestorLookup(doc: LineageDocument) {
+  const edges = buildReverseEdges(doc);
+  return (entityId: string) => collectReachable(entityId, edges);
+}
+
 /** All entities reachable downstream via derivation outputs (transitive). */
 export function entityDescendants(doc: LineageDocument, entityId: string): string[] {
   return collectReachable(entityId, buildForwardEdges(doc));

@@ -3,7 +3,7 @@ import type { ConfidenceAssertion, ConfidenceKind } from './confidence';
 import type { LineageDocument } from './document';
 import { dottedPathFromPointer } from './dotted-path';
 import type { Entity } from './entity';
-import { entityAncestors } from './traverse';
+import { createAncestorLookup, entityAncestors } from './traverse';
 
 export {
   decodeDottedPathSegment,
@@ -45,6 +45,81 @@ function fieldConfidence(entity: Entity): ConfidenceAssertion | undefined {
   return assertions.find((assertion) => assertion.scope === 'extraction') ?? assertions[0];
 }
 
+type FieldEntry = { id: string; entity: Entity };
+
+function outputByPointer(doc: LineageDocument, pointer: string): FieldEntry | undefined {
+  for (const id of doc.outputs ?? []) {
+    const entity = doc.entities[id];
+    if (entity?.path === pointer) return { id, entity };
+  }
+  return undefined;
+}
+
+function preferredFallback(
+  current: FieldEntry | undefined,
+  id: string,
+  entity: Entity
+): FieldEntry {
+  if (!current) return { id, entity };
+  const decision = entity.kind === 'decision';
+  const wins = decision !== (current.entity.kind === 'decision') ? decision : id < current.id;
+  return wins ? { id, entity } : current;
+}
+
+/** Lookups for a single document snapshot. Rebuild after edits or a change to outputs. */
+export type LineageIndex = {
+  document: LineageDocument;
+  fieldByPointer: ReadonlyMap<string, FieldEntry>;
+  derivationByOutput: ReadonlyMap<string, LineageDocument['derivations'][number]>;
+  parentByMember: ReadonlyMap<string, string>;
+  membersByParent: ReadonlyMap<string, readonly string[]>;
+  /** Like fieldTrace, only traces fields listed in outputs. */
+  trace(pointer: string): LineageFieldTrace | undefined;
+};
+
+/** Resolve many fields with the same precedence as fieldEntityByPointer in one pass. */
+export function createLineageIndex(document: LineageDocument): LineageIndex {
+  const fieldByPointer = new Map<string, FieldEntry>();
+  for (const [id, entity] of Object.entries(document.entities)) {
+    if (entity.path === undefined) continue;
+    fieldByPointer.set(entity.path, preferredFallback(fieldByPointer.get(entity.path), id, entity));
+  }
+  // Outputs supersede fallbacks. Walking backwards gives the first output priority.
+  const outputs = document.outputs ?? [];
+  for (let i = outputs.length - 1; i >= 0; i--) {
+    const id = outputs[i]!;
+    const entity = document.entities[id];
+    if (entity?.path !== undefined) fieldByPointer.set(entity.path, { id, entity });
+  }
+  const derivationByOutput = new Map<string, LineageDocument['derivations'][number]>();
+  for (const d of document.derivations) {
+    if (!derivationByOutput.has(d.output)) derivationByOutput.set(d.output, d);
+  }
+  const parentByMember = new Map<string, string>();
+  const membersByParent = new Map<string, string[]>();
+  for (const { type, source, target } of document.relations ?? []) {
+    if (type !== 'member_of') continue;
+    if (!parentByMember.has(source)) parentByMember.set(source, target);
+    const members = membersByParent.get(target);
+    if (members) members.push(source);
+    else membersByParent.set(target, [source]);
+  }
+  // Only callers tracing the full ancestry need the reverse graph. Other views
+  // use the first derivation above and stop at the nearest evidence.
+  let tracer: ReturnType<typeof createOutputTracer> | undefined;
+  return {
+    document,
+    fieldByPointer,
+    derivationByOutput,
+    parentByMember,
+    membersByParent,
+    trace(pointer) {
+      tracer ??= createOutputTracer(document);
+      return tracer(pointer, fieldByPointer.get(pointer));
+    },
+  };
+}
+
 /**
  * The entity holding a field's current value at `pointer`.
  *
@@ -58,27 +133,20 @@ function fieldConfidence(entity: Entity): ConfidenceAssertion | undefined {
  *    match, the lexicographically smallest id wins.
  * 3. Otherwise the lexicographically smallest id among remaining matches.
  *
- * `path` is the only field locator, so this is the single supported way to go
- * from a pointer to an entity id — ids themselves are not a stable contract.
+ * Use `createLineageIndex(doc).fieldByPointer` to resolve multiple pointers.
+ * Entity ids themselves are not a stable contract.
  */
 export function fieldEntityByPointer(
   doc: LineageDocument,
   pointer: string
 ): { id: string; entity: Entity } | undefined {
-  const matching = Object.entries(doc.entities).filter(([, entity]) => entity.path === pointer);
-  if (matching.length === 0) return undefined;
-
-  const matchingIds = new Set(matching.map(([id]) => id));
-  const outputId = doc.outputs.find((id) => matchingIds.has(id));
-  if (outputId) {
-    const entity = doc.entities[outputId];
-    if (entity) return { id: outputId, entity };
+  const output = outputByPointer(doc, pointer);
+  if (output) return output;
+  let best: FieldEntry | undefined;
+  for (const [id, entity] of Object.entries(doc.entities)) {
+    if (entity.path === pointer) best = preferredFallback(best, id, entity);
   }
-
-  const ranked = matching.toSorted(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
-  const decision = ranked.find(([, entity]) => entity.kind === 'decision');
-  const chosen = decision ?? ranked[0];
-  return chosen ? { id: chosen[0], entity: chosen[1] } : undefined;
+  return best;
 }
 
 function toField(id: string, entity: Entity): LineageField {
@@ -119,10 +187,40 @@ export function fields(doc: LineageDocument): LineageField[] {
  * for one answer.
  */
 export function fieldTrace(doc: LineageDocument, pointer: string): LineageFieldTrace | undefined {
-  const field = fields(doc).find((candidate) => candidate.pointer === pointer);
-  if (!field) return undefined;
+  if (!pointer) return undefined;
+  const output = outputByPointer(doc, pointer);
+  if (!output) return undefined;
+  const field = toField(output.id, output.entity);
 
   const ancestorIds = entityAncestors(doc, field.id);
+  const relevant = new Set([field.id, ...ancestorIds]);
+  const activities = doc.derivations.filter((d) => relevant.has(d.output)).map((d) => d.activity);
+  return traceResult(doc, field, ancestorIds, activities);
+}
+
+function createOutputTracer(doc: LineageDocument) {
+  const outputs = new Set(doc.outputs);
+  const ancestors = createAncestorLookup(doc);
+  const activitiesByOutput = new Map<string, string[]>();
+  for (const { output, activity } of doc.derivations) {
+    const activities = activitiesByOutput.get(output);
+    if (activities) activities.push(activity);
+    else activitiesByOutput.set(output, [activity]);
+  }
+  return (pointer: string, entry: FieldEntry | undefined) => {
+    if (!pointer || !entry || !outputs.has(entry.id)) return undefined;
+    const ancestorIds = ancestors(entry.id);
+    const activities = [entry.id, ...ancestorIds].flatMap((id) => activitiesByOutput.get(id) ?? []);
+    return traceResult(doc, toField(entry.id, entry.entity), ancestorIds, activities);
+  };
+}
+
+function traceResult(
+  doc: LineageDocument,
+  field: LineageField,
+  ancestorIds: string[],
+  activityIds: string[]
+): LineageFieldTrace {
   const evidence = ancestorIds
     .filter((id) => {
       const entity = doc.entities[id];
@@ -131,10 +229,5 @@ export function fieldTrace(doc: LineageDocument, pointer: string): LineageFieldT
     .sort()
     .map((id) => ({ id, entity: doc.entities[id]! }));
 
-  const relevant = new Set([field.id, ...ancestorIds]);
-  const activities = [
-    ...new Set(doc.derivations.filter((d) => relevant.has(d.output)).map((d) => d.activity)),
-  ].sort();
-
-  return { field, evidence, activities };
+  return { field, evidence, activities: [...new Set(activityIds)].sort() };
 }

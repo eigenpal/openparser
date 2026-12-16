@@ -72,6 +72,7 @@ try {
 import {
   LINEAGE_FORMAT,
   LineageBuilder,
+  createLineageIndex,
   parseLineageDocument,
   toProvJson,
   topologicalEntityOrder,
@@ -93,12 +94,14 @@ if (typeof toProvJson !== 'function') throw new Error('prov import failed');
 if (typeof topologicalEntityOrder !== 'function') throw new Error('traverse import failed');
 const doc = new LineageBuilder()
   .entity('a', { kind: 'value', value: 1 })
-  .entity('b', { kind: 'value', value: 2 })
+  .entity('b', { kind: 'value', path: '/total', value: 2 })
   .activity('t', { type: 'map' })
   .derive({ id: 'd', output: 'b', activity: 't', inputs: ['a'] })
   .withOutputs('b')
   .build();
 if (doc.format !== 'lineage@1') throw new Error('build format mismatch');
+const index = createLineageIndex(doc);
+if (index.trace('/total')?.activities[0] !== 't') throw new Error('field trace missing producer');
 const prov = toProvJson(doc);
 if (!prov.wasGeneratedBy) throw new Error('prov mapping missing wasGeneratedBy');
 console.log('ok');

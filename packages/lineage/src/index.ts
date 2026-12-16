@@ -114,12 +114,14 @@ export {
 } from './dotted-path';
 
 export {
+  createLineageIndex,
   fieldEntityByPointer,
   fieldTrace,
   fields,
   type ConfidenceOrigin,
   type LineageField,
   type LineageFieldTrace,
+  type LineageIndex,
 } from './fields';
 
 export { activityLabel } from './labels';

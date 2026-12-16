@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import {
   LINEAGE_FORMAT,
   activityLabel,
+  createLineageIndex,
   dottedPathFromPointer,
   fieldEntityByPointer,
   fieldTrace,
@@ -84,6 +85,65 @@ function sampleDoc() {
     outputs: ['vendor', 'amount'],
   });
 }
+
+describe('createLineageIndex', () => {
+  it('traces only output fields, following every derivation and preserving sorted evidence', () => {
+    const doc = sampleDoc();
+    doc.entities.previous = { kind: 'value', path: '/previous' };
+    doc.entities.duplicate = { kind: 'value', path: '/amount' };
+    doc.outputs.push('duplicate');
+    doc.derivations.push({
+      output: 'amount',
+      activity: 'ocr',
+      inputs: [{ entity: 'span', effect: 'direct' }],
+    });
+    const index = createLineageIndex(doc);
+    for (const pointer of ['/vendor', '/amount', '/previous', '', '/unknown']) {
+      expect(index.trace(pointer)).toEqual(fieldTrace(doc, pointer));
+    }
+    expect(index.trace('/amount')?.field.id).toBe('amount');
+    expect(index.trace('/amount')?.evidence.map((entry) => entry.id)).toEqual(['bag', 'span']);
+    expect(index.trace('/previous')).toBeUndefined();
+  });
+
+  it('matches pointer precedence, including non-outputs, and rebuilds on a new review', () => {
+    const doc = sampleDoc();
+    doc.entities.z = { kind: 'value', path: '/amount' };
+    doc.entities.a = { kind: 'decision', path: '/amount' };
+    doc.entities.b = { kind: 'decision', path: '/amount' };
+    doc.entities.c = { kind: 'value', path: '/amount' };
+    for (const [outputs, expected] of [
+      [['z', 'amount'], 'z'],
+      [['amount', 'z'], 'amount'],
+      [[], 'a'],
+    ] as const) {
+      doc.outputs = [...outputs];
+      const index = createLineageIndex(doc);
+      expect(index.fieldByPointer.get('/amount')?.id).toBe(expected);
+      expect(index.fieldByPointer.get('/amount')).toEqual(fieldEntityByPointer(doc, '/amount'));
+      expect(index.fieldByPointer.has('/missing')).toBe(false);
+    }
+    delete doc.entities.a;
+    delete doc.entities.b;
+    expect(createLineageIndex(doc).fieldByPointer.get('/amount')?.id).toBe('amount');
+  });
+
+  it('keeps the first parent and original member order across overlapping collections', () => {
+    const doc = sampleDoc();
+    doc.entities.other = { kind: 'collection' };
+    doc.relations = [
+      { type: 'alternate_of', source: 'span', target: 'source' },
+      { type: 'member_of', source: 'span', target: 'bag' },
+      { type: 'member_of', source: 'span', target: 'other' },
+      { type: 'member_of', source: 'source', target: 'bag' },
+    ];
+    const index = createLineageIndex(doc);
+    expect(index.parentByMember.get('span')).toBe('bag');
+    expect(index.membersByParent.get('bag')).toEqual(['span', 'source']);
+    expect(index.membersByParent.get('other')).toEqual(['span']);
+    expect(index.derivationByOutput.get('amount')).toBe(doc.derivations[2]);
+  });
+});
 
 describe('fields', () => {
   it('returns output entities in outputs order with pointer and confidence', () => {

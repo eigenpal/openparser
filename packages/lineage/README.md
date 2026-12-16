@@ -73,7 +73,7 @@ can match several values.
 ## Example
 
 ```ts
-import { LineageBuilder, toProvJson } from '@openparser/lineage';
+import { createLineageIndex, LineageBuilder, toProvJson } from '@openparser/lineage';
 
 const doc = new LineageBuilder()
   .withId('invoice-extract-1')
@@ -116,7 +116,16 @@ const doc = new LineageBuilder()
   .build();
 
 const prov = toProvJson(doc);
+
+const index = createLineageIndex(doc);
+const total = index.fieldByPointer.get('/total');
+const trace = index.trace('/total');
 ```
+
+For repeated lookups, build one index per document and rebuild it when the
+document changes. `fieldByPointer` follows the same precedence as
+`fieldEntityByPointer`. `trace` returns the evidence and activities of an
+output field, or `undefined` for a pointer outside the outputs.
 
 ## Complete DAG semantics
 
