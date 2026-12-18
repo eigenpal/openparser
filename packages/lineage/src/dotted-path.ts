@@ -9,6 +9,8 @@
  * Ordinary keys without `.` or `~` round-trip unchanged (`vendor`, `items.0.amount`).
  */
 
+// A reserved whole segment keeps an empty object key distinct from the root.
+const EMPTY_SEGMENT = '~3';
 const DOTTED_SEGMENT_DOT = '~2';
 const JSON_POINTER_ESCAPE = /~(?:0|1)/g;
 const INVALID_JSON_POINTER_ESCAPE = /~(?![01])/;
@@ -16,11 +18,13 @@ const INVALID_DOTTED_PATH_ESCAPE = /~(?![02])/;
 
 /** Escape one dotted-path segment for joining with `.`. */
 export function encodeDottedPathSegment(segment: string): string {
+  if (segment === '') return EMPTY_SEGMENT;
   return segment.replaceAll('~', '~0').replaceAll('.', DOTTED_SEGMENT_DOT);
 }
 
 /** Decode one dotted-path segment produced by {@link encodeDottedPathSegment}. */
 export function decodeDottedPathSegment(segment: string): string {
+  if (segment === EMPTY_SEGMENT) return '';
   if (INVALID_DOTTED_PATH_ESCAPE.test(segment)) {
     throw new Error(`Invalid dotted path escape in segment "${segment}"`);
   }
@@ -62,7 +66,7 @@ function decodeJsonPointerSegment(segment: string): string {
 
 /** RFC 6901 pointer to bijective dotted UI path. */
 export function dottedPathFromPointer(pointer: string): string {
-  if (pointer === '' || pointer === '/') return '';
+  if (pointer === '') return '';
   return pointer
     .slice(1)
     .split('/')

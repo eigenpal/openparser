@@ -3,7 +3,7 @@
  */
 
 export const SDK_LANGUAGE = 'typescript';
-export const SDK_VERSION = '1.0.38';
+export const SDK_VERSION = '1.0.39';
 
 function detectRuntime(): string {
   const g = globalThis as unknown as {

@@ -1,8 +1,19 @@
-# @openparser/cli
+<p align="center">
+  <a href="https://openparser.dev">
+    <img src="https://raw.githubusercontent.com/eigenpal/openparser/main/readme-logo.svg" alt="OpenParser" width="320" height="90" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/@openparser/cli"><img src="https://img.shields.io/npm/v/@openparser/cli?label=CLI&style=flat-square&color=5566e0" alt="CLI on npm" /></a>
+  <a href="https://www.npmjs.com/package/@openparser/cli"><img src="https://img.shields.io/npm/dm/@openparser/cli?style=flat-square&color=5566e0" alt="Monthly npm downloads" /></a>
+  <a href="https://github.com/eigenpal/openparser/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-5566e0?style=flat-square&color=5566e0" alt="Apache 2.0 license" /></a>
+  <a href="https://docs.openparser.dev"><img src="https://img.shields.io/badge/Docs-5566e0?style=flat-square&color=5566e0" alt="Documentation" /></a>
+</p>
+
+# OpenParser CLI
 
 Parse and extract documents from your terminal, CI jobs, or agent tools.
-
-[Documentation](https://docs.openparser.dev) · [OpenParser](https://openparser.dev)
 
 ## Install
 

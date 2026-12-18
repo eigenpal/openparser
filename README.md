@@ -1,8 +1,18 @@
-# OpenParser
+<p align="center">
+  <a href="https://openparser.dev">
+    <img src="./readme-logo.svg" alt="OpenParser" width="320" height="90" />
+  </a>
+</p>
 
-Turn PDFs and images into text, layouts, and structured data with one API.
+<p align="center">
+  <a href="https://www.npmjs.com/package/@openparser/cli"><img src="https://img.shields.io/npm/v/@openparser/cli?label=CLI&style=flat-square&color=5566e0" alt="CLI on npm" /></a>
+  <a href="https://www.npmjs.com/package/@openparser/sdk"><img src="https://img.shields.io/npm/v/@openparser/sdk?label=TypeScript&style=flat-square&color=5566e0" alt="TypeScript SDK on npm" /></a>
+  <a href="https://pypi.org/project/openparser-sdk/"><img src="https://img.shields.io/pypi/v/openparser-sdk?style=flat-square&color=5566e0" alt="Python SDK on PyPI" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-5566e0?style=flat-square&color=5566e0" alt="Apache 2.0 license" /></a>
+  <a href="https://docs.openparser.dev"><img src="https://img.shields.io/badge/Docs-5566e0?style=flat-square&color=5566e0" alt="Documentation" /></a>
+</p>
 
-**[Website](https://openparser.dev)** · **[Documentation](https://docs.openparser.dev)**
+**OpenParser** turns PDFs and images into text, layouts, and structured data with one API.
 
 ## Get started
 

@@ -1,5 +1,11 @@
 # openparser-sdk
 
+## 1.0.39
+
+### Patch Changes
+
+- e016aff: The OpenParser CLI and SDK READMEs now show the latest published versions and link directly to the packages, documentation, and license.
+
 ## 1.0.38
 
 No changes in this release.

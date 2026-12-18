@@ -1,12 +1,20 @@
-# openparser-sdk
+<p align="center">
+  <a href="https://openparser.dev">
+    <img src="https://raw.githubusercontent.com/eigenpal/openparser/main/readme-logo.svg" alt="OpenParser" width="320" height="90" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://pypi.org/project/openparser-sdk/"><img src="https://img.shields.io/pypi/v/openparser-sdk?style=flat-square&color=5566e0" alt="Python SDK on PyPI" /></a>
+  <a href="https://github.com/eigenpal/openparser/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-5566e0?style=flat-square&color=5566e0" alt="Apache 2.0 license" /></a>
+  <a href="https://docs.openparser.dev"><img src="https://img.shields.io/badge/Docs-5566e0?style=flat-square&color=5566e0" alt="Documentation" /></a>
+</p>
+
+# OpenParser Python SDK
 
 Parse and extract structured data from documents with the OpenParser API.
 
 Install the PyPI distribution `openparser-sdk`; import the client as `openparser`.
-
-[Documentation](https://docs.openparser.dev) · [OpenParser](https://openparser.dev)
-
-[![license](https://img.shields.io/badge/license-Apache--2.0-3B5BDB?labelColor=555)](./LICENSE)
 
 ## Install
 

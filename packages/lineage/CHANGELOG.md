@@ -1,5 +1,11 @@
 # @openparser/lineage
 
+## 1.0.39
+
+### Patch Changes
+
+- e6afb61: Preserve empty property names in review paths with the reserved segment `~3`. The root, an empty key and a literal `~3` key now have distinct paths.
+
 ## 1.0.38
 
 ### Minor Changes

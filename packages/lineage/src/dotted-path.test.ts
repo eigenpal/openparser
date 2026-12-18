@@ -69,3 +69,11 @@ describe('json pointer ↔ dotted path roundtrip', () => {
     expect(parseDottedPathSegments('vendor~2name')).toEqual(['vendor.name']);
   });
 });
+
+it('distinguishes an empty key from the document root and from a literal escape', () => {
+  const pointers = ['', '/', '/a//b', '/a/b', '/~03', '//', '/~03/~1./'];
+  const encoded = pointers.map(dottedPathFromPointer);
+  expect(new Set(encoded).size).toBe(pointers.length);
+  expect(encoded.map(pointerFromDottedPath)).toEqual(pointers);
+  expect(() => decodeDottedPathSegment('wrong~3')).toThrow();
+});

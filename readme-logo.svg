@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="90" viewBox="0 0 320 90" role="img">
+  <title>OpenParser</title>
+  <style>
+    @media (prefers-color-scheme: dark) {
+      .ink { fill: #f5f5f2; }
+      .brand { stroke: #7f8cff; }
+      .accent { fill: #7f8cff; }
+      .canvas { fill: #0d1117; }
+    }
+  </style>
+  <rect class="canvas" width="320" height="90" rx="8" fill="#fff"/>
+  <g transform="translate(9 15) scale(2.5)" fill="none">
+    <g stroke="#5566e0" class="brand" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 8V5a2 2 0 0 1 2-2h3"/>
+      <path d="M16 3h3a2 2 0 0 1 2 2v3"/>
+      <path d="M21 16v3a2 2 0 0 1-2 2h-3"/>
+      <path d="M8 21H5a2 2 0 0 1-2-2v-3"/>
+    </g>
+    <g fill="#14140f" class="ink">
+      <rect x="6.5" y="7" width="6" height="2.5" rx=".75"/>
+      <rect x="13.5" y="7" width="4" height="2.5" rx=".75" opacity=".4"/>
+      <rect x="6.5" y="10.75" width="11" height="2.5" rx=".75" opacity=".75"/>
+      <rect x="6.5" y="14.5" width="4" height="2.5" rx=".75" opacity=".4"/>
+      <rect x="11.5" y="14.5" width="6" height="2.5" rx=".75" opacity=".6"/>
+    </g>
+  </g>
+  <text x="77" y="58" font-family="Menlo, Consolas, monospace" font-size="39" font-weight="600" letter-spacing="-1" class="ink" fill="#14140f">Open<tspan class="accent" fill="#5566e0">Parser</tspan></text>
+</svg>
