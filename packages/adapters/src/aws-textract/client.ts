@@ -401,7 +401,7 @@ async function collectAllPages(input: {
 }> {
   const blocks: Record<string, unknown>[] = [];
   let nextToken = input.firstPage.NextToken;
-  let pageCount = readPageCount(input.firstPage);
+  let pageCount = input.firstPage.DocumentMetadata?.Pages;
   let modelVersion = readModelVersion(input.firstPage, input.operation);
   appendBlocks(blocks, input.firstPage.Blocks);
   let pagesFetched = 1;
@@ -442,19 +442,38 @@ async function collectAllPages(input: {
       throw mapAwsSdkError(error, 'get');
     }
 
+    if (page.JobStatus !== 'SUCCEEDED') {
+      throw new AwsTextractError('AWS Textract did not complete the result', {
+        providerCode: page.JobStatus ?? 'FAILED',
+      });
+    }
+    const reported = page.DocumentMetadata?.Pages;
+    if (reported !== undefined && pageCount !== undefined && reported !== pageCount) {
+      throw pageMismatch();
+    }
+    pageCount ??= reported;
     appendBlocks(blocks, page.Blocks);
-    pageCount = Math.max(pageCount, readPageCount(page));
     modelVersion = modelVersion ?? readModelVersion(page, input.operation);
     nextToken = page.NextToken;
     pagesFetched += 1;
   }
 
-  if (!Number.isInteger(pageCount) || pageCount < 1) {
-    throw new AwsTextractError('AWS Textract returned no page count');
+  if (pageCount === undefined || !Number.isSafeInteger(pageCount) || pageCount < 1) {
+    throw pageMismatch();
   }
-  if (blocks.length < 1) {
-    throw new AwsTextractError('AWS Textract returned no blocks');
+  // Result pagination splits the block stream, not necessarily at page
+  // boundaries. Textract returns one PAGE per physical page, even if blank.
+  // Verify the complete stream before the converter creates pages from the count.
+  const seen = new Set<number>();
+  for (const block of blocks) {
+    if (block.BlockType !== 'PAGE') continue;
+    const n = block.Page;
+    if (typeof n !== 'number' || !Number.isInteger(n) || n < 1 || n > pageCount || seen.has(n)) {
+      throw pageMismatch();
+    }
+    seen.add(n);
   }
+  if (seen.size !== pageCount) throw pageMismatch();
 
   return { pageCount, blocks, modelVersion };
 }
@@ -468,11 +487,11 @@ function appendBlocks(target: Record<string, unknown>[], blocks: unknown[] | und
   }
 }
 
-function readPageCount(
-  page: GetDocumentTextDetectionCommandOutput | GetDocumentAnalysisCommandOutput
-): number {
-  const pages = page.DocumentMetadata?.Pages;
-  return typeof pages === 'number' && Number.isInteger(pages) ? pages : 0;
+function pageMismatch(): AwsTextractError {
+  return new AwsTextractError('AWS Textract returned incomplete or inconsistent document pages', {
+    dispatchAmbiguous: true,
+    providerCode: 'page_mismatch',
+  });
 }
 
 function readModelVersion(

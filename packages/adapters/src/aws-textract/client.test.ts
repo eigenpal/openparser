@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { AwsTextractError, createAwsTextractClient, textractClientRequestToken } from './index';
 
 const TEST_REGION = 'us-east-2';
+const PAGE_BLOCK = { BlockType: 'PAGE', Id: 'page-1', Page: 1 };
 const LINE_BLOCKS = [
   {
     Id: 'line-1',
@@ -51,6 +52,7 @@ describe('createAwsTextractClient', () => {
   test('detect: Start/Get against S3 source with deterministic token and pagination', async () => {
     const commands: unknown[] = [];
     const sleeps: number[] = [];
+    const blankPage = { ...PAGE_BLOCK, Id: 'page-2', Page: 2 };
     let getCalls = 0;
 
     const client = createAwsTextractClient({
@@ -77,16 +79,17 @@ describe('createAwsTextractClient', () => {
             if (command.input.NextToken) {
               return {
                 JobStatus: 'SUCCEEDED',
-                DocumentMetadata: { Pages: 1 },
+                DocumentMetadata: { Pages: 2 },
                 DetectDocumentTextModelVersion: 'detect-v1',
-                Blocks: [LINE_BLOCKS[1]],
+                // Pagination splits page 1. Page 2 is blank and still counts.
+                Blocks: [LINE_BLOCKS[1], blankPage],
               };
             }
             return {
               JobStatus: 'SUCCEEDED',
-              DocumentMetadata: { Pages: 1 },
+              DocumentMetadata: { Pages: 2 },
               DetectDocumentTextModelVersion: 'detect-v1',
-              Blocks: [LINE_BLOCKS[0]],
+              Blocks: [PAGE_BLOCK, LINE_BLOCKS[0]],
               NextToken: 'page-2',
             };
           }
@@ -111,9 +114,10 @@ describe('createAwsTextractClient', () => {
     ).toBeGreaterThanOrEqual(3);
     expect(sleeps.length).toBe(1);
 
-    expect(output.nativeResult.page_count).toBe(1);
+    expect(output.nativeResult.page_count).toBe(2);
     expect(output.nativeResult.client_request_token).toBe('opj_bbbbbbbbbbbb4bbb8bbbbbbbbbbbbbbb');
-    expect(output.nativeResult.blocks).toEqual(LINE_BLOCKS);
+    expect(output.nativeResult.blocks).toEqual([PAGE_BLOCK, ...LINE_BLOCKS, blankPage]);
+    expect(output.canonical.pages[1]).toMatchObject({ number: 2, reading_order: [] });
     expect(output.canonical.document_id).toBe('doc-aws-detect');
     expect(output.canonical.markdown).toContain('Invoice total');
     expect(output.canonical.markdown).toContain('$1,234.56');
@@ -135,7 +139,7 @@ describe('createAwsTextractClient', () => {
               JobStatus: 'SUCCEEDED',
               DocumentMetadata: { Pages: 1 },
               AnalyzeDocumentModelVersion: 'analyze-v1',
-              Blocks: LINE_BLOCKS,
+              Blocks: [PAGE_BLOCK, ...LINE_BLOCKS],
             };
           }
           throw new Error('unexpected');
@@ -156,6 +160,73 @@ describe('createAwsTextractClient', () => {
       Queries: [{ Text: 'What is the customer name?', Pages: ['*'] }],
     });
   });
+
+  test.each([
+    ['missing page', [1]],
+    ['duplicate page', [1, 1]],
+    ['page beyond the source', [1, 3]],
+    ['no page markers', []],
+  ] as const)('rejects a completed document with %s', async (_, pages) => {
+    const client = createAwsTextractClient({
+      client: {
+        async send(command) {
+          if (command instanceof StartDocumentTextDetectionCommand) return { JobId: 'job' };
+          return {
+            JobStatus: 'SUCCEEDED',
+            DocumentMetadata: { Pages: 2 },
+            Blocks: [
+              ...pages.map((Page, i) => ({ ...PAGE_BLOCK, Id: `p${i}`, Page })),
+              ...LINE_BLOCKS,
+            ],
+          };
+        },
+      },
+    });
+    await expect(
+      client.parse({ documentId: 'doc', jobId: 'job', source: { bucket: 'b', objectKey: 'k' } })
+    ).rejects.toMatchObject({ dispatchAmbiguous: true, retryable: false });
+  });
+
+  test.each([
+    ['SUCCEEDED', 1],
+    ['PARTIAL_SUCCESS', 2],
+    ['FAILED', 2],
+  ] as const)(
+    'checks continuation responses for status %s and count %i',
+    async (status, pageCount) => {
+      const client = createAwsTextractClient({
+        client: {
+          async send(command) {
+            if (command instanceof StartDocumentAnalysisCommand) return { JobId: 'job' };
+            if (command instanceof GetDocumentAnalysisCommand && command.input.NextToken) {
+              return {
+                JobStatus: status,
+                DocumentMetadata: { Pages: pageCount },
+                Blocks: [{ ...PAGE_BLOCK, Id: 'page-2', Page: 2 }],
+              };
+            }
+            return {
+              JobStatus: 'SUCCEEDED',
+              DocumentMetadata: { Pages: 2 },
+              Blocks: [PAGE_BLOCK],
+              NextToken: 'continue',
+            };
+          },
+        },
+      });
+      await expect(
+        client.parse({
+          documentId: 'doc',
+          jobId: 'job',
+          featureTypes: ['LAYOUT'],
+          source: { bucket: 'b', objectKey: 'k' },
+        })
+      ).rejects.toMatchObject({
+        providerCode: status === 'SUCCEEDED' ? 'page_mismatch' : status,
+        retryable: false,
+      });
+    }
+  );
 
   test('rejects query text outside Textract printable ASCII', async () => {
     const client = createAwsTextractClient({

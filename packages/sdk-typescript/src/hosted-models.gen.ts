@@ -457,7 +457,7 @@ export const HOSTED_OCR_MODEL_CATALOG_SUMMARY = {
    * PaddleOCR-VL 1.6.
    *
    * Output summary: Markdown + boxes.
-   * Capabilities: parse=true, extract_source=true, markdown=true, regions=true.
+   * Capabilities: parse=true, extract_source=true, markdown=true, regions=true, tables=true.
    * Converter elementKinds/geometry/assets describe a conservative upper bound — not guaranteed fields.
    */
   'paddleocr-vl-1.6': {
@@ -470,6 +470,7 @@ export const HOSTED_OCR_MODEL_CATALOG_SUMMARY = {
       extract_source: true,
       markdown: true,
       regions: true,
+      tables: true,
       options: {
         image_block_ocr: true,
         chart_recognition: true,
@@ -487,7 +488,7 @@ export const HOSTED_OCR_MODEL_CATALOG_SUMMARY = {
    * PaddleOCR-VL 1.8.
    *
    * Output summary: Markdown + boxes.
-   * Capabilities: parse=true, extract_source=true, markdown=true, regions=true.
+   * Capabilities: parse=true, extract_source=true, markdown=true, regions=true, tables=true.
    * Converter elementKinds/geometry/assets describe a conservative upper bound — not guaranteed fields.
    */
   'paddleocr-vl-1.8': {
@@ -500,6 +501,7 @@ export const HOSTED_OCR_MODEL_CATALOG_SUMMARY = {
       extract_source: true,
       markdown: true,
       regions: true,
+      tables: true,
       options: {
         image_block_ocr: true,
         chart_recognition: true,
@@ -517,7 +519,7 @@ export const HOSTED_OCR_MODEL_CATALOG_SUMMARY = {
    * Mistral OCR 4.1.
    *
    * Output summary: Markdown + boxes.
-   * Capabilities: parse=true, extract_source=true, markdown=true, regions=true.
+   * Capabilities: parse=true, extract_source=true, markdown=true, regions=true, tables=true.
    * Converter elementKinds/geometry/assets describe a conservative upper bound — not guaranteed fields.
    */
   'mistral-ocr-4-1': {
@@ -530,6 +532,7 @@ export const HOSTED_OCR_MODEL_CATALOG_SUMMARY = {
       extract_source: true,
       markdown: true,
       regions: true,
+      tables: true,
       options: {
         table_format: true,
         extract_header: true,
@@ -549,7 +552,7 @@ export const HOSTED_OCR_MODEL_CATALOG_SUMMARY = {
    * Mistral OCR 3.
    *
    * Output summary: Markdown.
-   * Capabilities: parse=true, extract_source=true, markdown=true, regions=false.
+   * Capabilities: parse=true, extract_source=true, markdown=true, regions=false, tables=true.
    * Converter elementKinds/geometry/assets describe a conservative upper bound — not guaranteed fields.
    */
   'mistral-ocr-3': {
@@ -562,6 +565,7 @@ export const HOSTED_OCR_MODEL_CATALOG_SUMMARY = {
       extract_source: true,
       markdown: true,
       regions: false,
+      tables: true,
       options: {
         table_format: true,
         extract_header: true,
@@ -580,7 +584,7 @@ export const HOSTED_OCR_MODEL_CATALOG_SUMMARY = {
    * Azure Document Intelligence Layout.
    *
    * Output summary: Markdown + boxes.
-   * Capabilities: parse=true, extract_source=true, markdown=true, regions=true.
+   * Capabilities: parse=true, extract_source=true, markdown=true, regions=true, tables=true.
    * Converter elementKinds/geometry/assets describe a conservative upper bound — not guaranteed fields.
    */
   'azure-di-layout': {
@@ -593,6 +597,7 @@ export const HOSTED_OCR_MODEL_CATALOG_SUMMARY = {
       extract_source: true,
       markdown: true,
       regions: true,
+      tables: true,
       options: {
         high_resolution_ocr: true,
         formulas: true,
@@ -624,7 +629,7 @@ export const HOSTED_OCR_MODEL_CATALOG_SUMMARY = {
    * Azure Document Intelligence Read.
    *
    * Output summary: Plain text + boxes.
-   * Capabilities: parse=true, extract_source=true, markdown=false, regions=true.
+   * Capabilities: parse=true, extract_source=true, markdown=false, regions=true, tables=false.
    * Converter elementKinds/geometry/assets describe a conservative upper bound — not guaranteed fields.
    */
   'azure-di-read': {
@@ -637,6 +642,7 @@ export const HOSTED_OCR_MODEL_CATALOG_SUMMARY = {
       extract_source: true,
       markdown: false,
       regions: true,
+      tables: false,
       options: {
         high_resolution_ocr: true,
         formulas: true,
@@ -658,7 +664,7 @@ export const HOSTED_OCR_MODEL_CATALOG_SUMMARY = {
    * Google Enterprise Document OCR.
    *
    * Output summary: Markdown + boxes.
-   * Capabilities: parse=true, extract_source=true, markdown=true, regions=true.
+   * Capabilities: parse=true, extract_source=true, markdown=true, regions=true, tables=false.
    * Converter elementKinds/geometry/assets describe a conservative upper bound — not guaranteed fields.
    */
   'google-docai-ocr': {
@@ -671,6 +677,7 @@ export const HOSTED_OCR_MODEL_CATALOG_SUMMARY = {
       extract_source: true,
       markdown: true,
       regions: true,
+      tables: false,
       options: {
         native_pdf_parsing: true,
         image_quality_scores: true,
@@ -692,7 +699,7 @@ export const HOSTED_OCR_MODEL_CATALOG_SUMMARY = {
    * AWS Textract Detect.
    *
    * Output summary: Plain text + boxes.
-   * Capabilities: parse=true, extract_source=true, markdown=false, regions=true.
+   * Capabilities: parse=true, extract_source=true, markdown=false, regions=true, tables=false.
    * Converter elementKinds/geometry/assets describe a conservative upper bound — not guaranteed fields.
    */
   'aws-textract-detect': {
@@ -705,6 +712,7 @@ export const HOSTED_OCR_MODEL_CATALOG_SUMMARY = {
       extract_source: true,
       markdown: false,
       regions: true,
+      tables: false,
       options: {
         forms: true,
         signatures: true,
@@ -722,7 +730,7 @@ export const HOSTED_OCR_MODEL_CATALOG_SUMMARY = {
    * AWS Textract Layout.
    *
    * Output summary: Markdown + boxes.
-   * Capabilities: parse=true, extract_source=true, markdown=true, regions=true.
+   * Capabilities: parse=true, extract_source=true, markdown=true, regions=true, tables=false.
    * Converter elementKinds/geometry/assets describe a conservative upper bound — not guaranteed fields.
    */
   'aws-textract-layout': {
@@ -735,6 +743,7 @@ export const HOSTED_OCR_MODEL_CATALOG_SUMMARY = {
       extract_source: true,
       markdown: true,
       regions: true,
+      tables: false,
       options: {
         forms: true,
         signatures: true,
@@ -761,7 +770,7 @@ export const HOSTED_OCR_MODEL_CATALOG_SUMMARY = {
    * AWS Textract Tables + Layout.
    *
    * Output summary: Markdown + tables + boxes.
-   * Capabilities: parse=true, extract_source=true, markdown=true, regions=true.
+   * Capabilities: parse=true, extract_source=true, markdown=true, regions=true, tables=true.
    * Converter elementKinds/geometry/assets describe a conservative upper bound — not guaranteed fields.
    */
   'aws-textract-tables-layout': {
@@ -774,6 +783,7 @@ export const HOSTED_OCR_MODEL_CATALOG_SUMMARY = {
       extract_source: true,
       markdown: true,
       regions: true,
+      tables: true,
       options: {
         forms: true,
         signatures: true,

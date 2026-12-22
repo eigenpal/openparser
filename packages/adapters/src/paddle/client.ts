@@ -64,8 +64,7 @@ export type HpsPdfChunkRange = {
 };
 
 export type HpsPdfChunkState =
-  | { status: 'completed'; result: Record<string, unknown> }
-  | { status: 'split' };
+  { status: 'completed'; result: Record<string, unknown> } | { status: 'split' };
 
 export type HpsClient = {
   /** The client invokes request hooks around each independently bounded GPU request. */
@@ -338,6 +337,9 @@ export function createHttpHpsClient(options: HttpHpsClientOptions): HpsClient {
               signal: input.signal,
             })
           : await request(input.content, timeoutMs);
+      if (input.mediaType === 'image/png' || input.mediaType === 'image/jpeg') {
+        validatePageResult(result, 1);
+      }
       const layoutResults = result.layoutParsingResults as unknown[];
 
       const pages = await resolvePageDimensions(
@@ -353,6 +355,7 @@ export function createHttpHpsClient(options: HttpHpsClientOptions): HpsClient {
           documentId: input.documentId,
           model: input.model,
           pages,
+          fallbackUnit: input.mediaType === 'application/pdf' ? 'point' : 'pixel',
           layoutResults: layoutRecords,
           dataInfoPages,
           figureAssets: 'none',
@@ -644,7 +647,7 @@ async function requestPdfPagesWithTimeoutBisect(input: {
   input.signal?.throwIfAborted();
   if (cached?.status === 'completed') {
     try {
-      validateBoundedPageResult(cached.result, input.pageIndexes.length, range);
+      validatePageResult(cached.result, input.pageIndexes.length, range);
       await input.onChunkComplete?.(range);
       return [cached.result];
     } catch (error) {
@@ -689,7 +692,7 @@ async function requestPdfPagesWithTimeoutBisect(input: {
       input.pageIndexes.length === 1 ? input.singlePageTimeoutMs : input.chunkTimeoutMs,
       { range, prepareMs: Math.round(performance.now() - prepareStartedAt) }
     );
-    validateBoundedPageResult(result, input.pageIndexes.length, range);
+    validatePageResult(result, input.pageIndexes.length, range);
     input.signal?.throwIfAborted();
     await input.saveChunk?.(range, { status: 'completed', result });
     input.signal?.throwIfAborted();
@@ -721,15 +724,16 @@ async function requestPdfPagesWithTimeoutBisect(input: {
   }
 }
 
-function validateBoundedPageResult(
+function validatePageResult(
   result: Record<string, unknown>,
   expectedPages: number,
-  range: HpsPdfChunkRange
+  range?: HpsPdfChunkRange
 ): void {
+  const source = range ? `bounded range ${range.startPage + 1}-${range.endPage}` : 'image';
   const pageResults = result.layoutParsingResults;
   if (!Array.isArray(pageResults) || pageResults.length !== expectedPages) {
     throw new HpsParseError(
-      `HPS page-count mismatch for bounded range ${range.startPage + 1}-${range.endPage}: ` +
+      `HPS page-count mismatch for ${source}: ` +
         `expected ${expectedPages}, received ${Array.isArray(pageResults) ? pageResults.length : 0}`,
       true
     );
@@ -739,7 +743,7 @@ function validateBoundedPageResult(
     dataInfo && typeof dataInfo === 'object' ? (dataInfo as { pages?: unknown }).pages : undefined;
   if (Array.isArray(dataInfoPages) && dataInfoPages.length !== expectedPages) {
     throw new HpsParseError(
-      `HPS page-metadata mismatch for bounded range ${range.startPage + 1}-${range.endPage}: ` +
+      `HPS page-metadata mismatch for ${source}: ` +
         `expected ${expectedPages}, received ${dataInfoPages.length}`,
       true
     );
@@ -863,11 +867,7 @@ async function resolvePageDimensions(
   if (mediaType === 'image/png' || mediaType === 'image/jpeg') {
     const dims = readImageDimensions(content, mediaType);
     if (!dims) throw new HpsParseError('uploaded image is malformed');
-    return Array.from({ length: pageCount }, (_, i) => ({
-      number: i + 1,
-      width: dims.width,
-      height: dims.height,
-    }));
+    return [{ number: 1, ...dims }];
   }
 
   return Array.from({ length: pageCount }, (_, i) => ({

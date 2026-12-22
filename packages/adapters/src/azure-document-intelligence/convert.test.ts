@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { perPageGraphReadGrowth } from '../test-fixtures/graph-reads';
 import {
   AzureDocumentIntelligenceAdapterError,
   mapAzureDocumentIntelligenceToParsedDocument,
@@ -16,6 +17,92 @@ const FIXTURES_DIR = join(
 
 function loadJson<T>(path: string): T {
   return JSON.parse(readFileSync(path, 'utf8')) as T;
+}
+
+/**
+ * Synthetic multi-page Read-like payload (one paragraph per line, grapheme indices):
+ * exercises span indexing and line hierarchy at scale without customer text.
+ */
+function syntheticReadInput(
+  pages: number,
+  linesPerPage: number,
+  wordsPerLine: number
+): MapAzureDocumentIntelligenceInput {
+  const word = 'w';
+  let content = '';
+  const azurePages = [];
+  const paragraphs = [];
+
+  for (let page = 1; page <= pages; page++) {
+    const lines = [];
+    const words = [];
+    for (let line = 0; line < linesPerPage; line++) {
+      const lineStart = content.length;
+      const lineWords = [];
+      for (let wordIndex = 0; wordIndex < wordsPerLine; wordIndex++) {
+        if (wordIndex > 0) content += ' ';
+        const offset = content.length;
+        content += word;
+        words.push({
+          content: word,
+          confidence: 0.9,
+          span: { offset, length: word.length },
+          polygon: [
+            wordIndex,
+            line,
+            wordIndex + 1,
+            line,
+            wordIndex + 1,
+            line + 1,
+            wordIndex,
+            line + 1,
+          ],
+        });
+        lineWords.push(word);
+      }
+      content += '\n';
+      lines.push({
+        content: lineWords.join(' '),
+        spans: [{ offset: lineStart, length: lineWords.join(' ').length }],
+        polygon: [0, line, wordsPerLine, line, wordsPerLine, line + 1, 0, line + 1],
+      });
+      paragraphs.push({
+        content: lineWords.join(' '),
+        spans: [{ offset: lineStart, length: lineWords.join(' ').length }],
+        boundingRegions: [
+          {
+            pageNumber: page,
+            polygon: [0, line, wordsPerLine, line, wordsPerLine, line + 1, 0, line + 1],
+          },
+        ],
+      });
+    }
+    azurePages.push({
+      pageNumber: page,
+      width: 10,
+      height: linesPerPage + 1,
+      unit: 'inch',
+      lines,
+      words,
+    });
+  }
+
+  return {
+    documentId: 'doc-large-structure',
+    pageCount: pages,
+    analyzeResult: {
+      content,
+      stringIndexType: 'textElements',
+      pages: azurePages,
+      paragraphs,
+      styles: [
+        {
+          similarFontFamily: 'SyntheticSans',
+          spans: [{ offset: 0, length: Math.min(8, content.length) }],
+        },
+      ],
+    },
+  };
 }
 
 describe('mapAzureDocumentIntelligenceToParsedDocument golden fixtures', () => {
@@ -292,88 +379,15 @@ describe('mapAzureDocumentIntelligenceToParsedDocument unit cases', () => {
   });
 
   test('large textElements fixture preserves hierarchy and geometry structure', () => {
-    // Synthetic multi-page Read-like payload: exercises grapheme span indexing at
-    // scale without embedding customer text. Structure regression — not a timing gate.
+    // Structure regression on a synthetic multi-page payload, not a timing gate.
     const pages = 4;
     const linesPerPage = 40;
     const wordsPerLine = 8;
-    const word = 'w';
-    let content = '';
-    const azurePages = [];
-    const paragraphs = [];
-
-    for (let page = 1; page <= pages; page++) {
-      const lines = [];
-      const words = [];
-      for (let line = 0; line < linesPerPage; line++) {
-        const lineStart = content.length;
-        const lineWords = [];
-        for (let wordIndex = 0; wordIndex < wordsPerLine; wordIndex++) {
-          if (wordIndex > 0) content += ' ';
-          const offset = content.length;
-          content += word;
-          words.push({
-            content: word,
-            confidence: 0.9,
-            span: { offset, length: word.length },
-            polygon: [
-              wordIndex,
-              line,
-              wordIndex + 1,
-              line,
-              wordIndex + 1,
-              line + 1,
-              wordIndex,
-              line + 1,
-            ],
-          });
-          lineWords.push(word);
-        }
-        content += '\n';
-        lines.push({
-          content: lineWords.join(' '),
-          spans: [{ offset: lineStart, length: lineWords.join(' ').length }],
-          polygon: [0, line, wordsPerLine, line, wordsPerLine, line + 1, 0, line + 1],
-        });
-        paragraphs.push({
-          content: lineWords.join(' '),
-          spans: [{ offset: lineStart, length: lineWords.join(' ').length }],
-          boundingRegions: [
-            {
-              pageNumber: page,
-              polygon: [0, line, wordsPerLine, line, wordsPerLine, line + 1, 0, line + 1],
-            },
-          ],
-        });
-      }
-      azurePages.push({
-        pageNumber: page,
-        width: 10,
-        height: linesPerPage + 1,
-        unit: 'inch',
-        lines,
-        words,
-      });
-    }
-
     const expectedWords = pages * linesPerPage * wordsPerLine;
     const expectedLines = pages * linesPerPage;
-    const parsed = mapAzureDocumentIntelligenceToParsedDocument({
-      documentId: 'doc-large-structure',
-      pageCount: pages,
-      analyzeResult: {
-        content,
-        stringIndexType: 'textElements',
-        pages: azurePages,
-        paragraphs,
-        styles: [
-          {
-            similarFontFamily: 'SyntheticSans',
-            spans: [{ offset: 0, length: Math.min(8, content.length) }],
-          },
-        ],
-      },
-    });
+    const parsed = mapAzureDocumentIntelligenceToParsedDocument(
+      syntheticReadInput(pages, linesPerPage, wordsPerLine)
+    );
 
     const roleCounts = {
       paragraph: 0,
@@ -417,5 +431,61 @@ describe('mapAzureDocumentIntelligenceToParsedDocument unit cases', () => {
       expect(parsed.text.slice(span.start, span.end)).toBe(sampleWord.text);
     }
     expect(ParsedDocumentSchema.safeParse(parsed).success).toBe(true);
+  });
+});
+
+describe('mapAzureDocumentIntelligenceToParsedDocument document graph', () => {
+  test('links each line to the first paragraph on its page whose spans contain it', () => {
+    const polygon = [0, 0, 10, 0, 10, 1, 0, 1];
+    const parsed = mapAzureDocumentIntelligenceToParsedDocument({
+      documentId: 'doc-paragraph-lines',
+      pageCount: 3,
+      analyzeResult: {
+        content: 'Alpha Bravo\nCharlie\n',
+        stringIndexType: 'utf16CodeUnit',
+        pages: [
+          { offset: 0, length: 5 },
+          { offset: 6, length: 5 },
+          { offset: 12, length: 7 },
+        ].map((span, index) => ({
+          pageNumber: index + 1,
+          width: 100,
+          height: 100,
+          unit: 'pixel',
+          lines: [{ spans: [span], polygon }],
+        })),
+        paragraphs: [
+          // Continues across the page break, so it parents lines on both pages.
+          {
+            spans: [{ offset: 0, length: 11 }],
+            boundingRegions: [
+              { pageNumber: 1, polygon },
+              { pageNumber: 2, polygon },
+            ],
+          },
+          // Contains the page 2 and 3 lines by span, but is only on page 2.
+          { spans: [{ offset: 6, length: 13 }], boundingRegions: [{ pageNumber: 2, polygon }] },
+          // Contains every line by span, but is only on page 1.
+          { spans: [{ offset: 0, length: 19 }], boundingRegions: [{ pageNumber: 1, polygon }] },
+        ],
+      },
+    });
+
+    expect(
+      parsed.relations.filter((relation) => relation.from_id.startsWith('azure-paragraph-'))
+    ).toEqual([
+      { type: 'contains', from_id: 'azure-paragraph-0', to_id: 'azure-page-1-line-0' },
+      { type: 'contains', from_id: 'azure-paragraph-0', to_id: 'azure-page-2-line-0' },
+    ]);
+  });
+
+  test('conversion work grows linearly with page count', () => {
+    // Line-to-paragraph matching and markdown rendering used to rescan the whole document.
+    const growth = perPageGraphReadGrowth(
+      (pages) => syntheticReadInput(pages, 10, 4),
+      mapAzureDocumentIntelligenceToParsedDocument,
+      10
+    );
+    expect(growth).toBeLessThan(1.5);
   });
 });

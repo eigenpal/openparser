@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test';
 import {
   OpenParserAuthError,
   OpenParserClient,
@@ -423,5 +423,167 @@ describe('OpenParserClient', () => {
 
     await new Promise((resolve) => setTimeout(resolve, timeoutMs + 40));
     expect(observedSignal?.aborted).toBe(false);
+  });
+});
+
+/**
+ * The hosted API holds `POST /parse` and `POST /extract` for its sync wait
+ * limit (300 s by default), counted from after it has received, stored and
+ * admitted the upload, then answers 202 with the job. The client deadline
+ * runs from before the upload, so it has to outlast upload + admission + wait.
+ */
+describe('sync request deadline', () => {
+  const SERVER_SYNC_WAIT_MS = 300_000;
+  const UPLOAD_AND_ADMISSION_MS = 5_000;
+  /** Documented defaults: 300 s for every request, 420 s for parse.sync / extract.sync. */
+  const DEFAULT_TIMEOUT_MS = 300_000;
+  const DEFAULT_SYNC_TIMEOUT_MS = 420_000;
+  const ACCEPTED = {
+    id: 'opj_held',
+    operation: 'parse',
+    status: 'running',
+    output_format: 'openparser@1',
+    created_at: '2026-12-20T00:00:00.000Z',
+    updated_at: '2026-12-20T00:00:00.000Z',
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  /** A server that answers 202 once its sync wait expires, or hangs when `respondAfterMs` is null. */
+  function heldFetch(respondAfterMs: number | null) {
+    let markCalled: () => void = () => {};
+    const called = new Promise<void>((resolve) => {
+      markCalled = resolve;
+    });
+    const fetch = (async (input: Request | string | URL) => {
+      const req = input instanceof Request ? input : new Request(input.toString());
+      markCalled();
+      return new Promise<Response>((resolve, reject) => {
+        const onAbort = () => reject(abortError(req.signal));
+        if (req.signal.aborted) return onAbort();
+        req.signal.addEventListener('abort', onAbort, { once: true });
+        if (respondAfterMs === null) return;
+        setTimeout(() => {
+          req.signal.removeEventListener('abort', onAbort);
+          resolve(
+            new Response(JSON.stringify(ACCEPTED), {
+              status: 202,
+              headers: { 'content-type': 'application/json' },
+            })
+          );
+        }, respondAfterMs);
+      });
+    }) as typeof globalThis.fetch;
+    return { fetch, called };
+  }
+
+  async function settleAfter<T>(promise: Promise<T>, called: Promise<void>, elapsedMs: number) {
+    const outcome = promise.then(
+      (value) => ({ value, error: undefined as unknown }),
+      (error: unknown) => ({ value: undefined, error })
+    );
+    await called;
+    jest.advanceTimersByTime(elapsedMs);
+    return outcome;
+  }
+
+  const file = new Blob(['%PDF-1.7'], { type: 'application/pdf' });
+  const heldUntil = UPLOAD_AND_ADMISSION_MS + SERVER_SYNC_WAIT_MS;
+
+  test('parse.sync with default options receives the 202 job the server sends when its wait expires', async () => {
+    const { fetch, called } = heldFetch(heldUntil);
+    const client = new OpenParserClient({ apiKey: 'eg_test', maxRetries: 0, fetch });
+
+    const outcome = await settleAfter(
+      client.parse.sync({ ocr_model: 'paddleocr-vl-1.6' }, file),
+      called,
+      heldUntil
+    );
+
+    expect(outcome.error).toBeUndefined();
+    expect(outcome.value).toMatchObject({ id: 'opj_held', status: 'running' });
+  });
+
+  test('extract.sync with default options receives the 202 job the server sends when its wait expires', async () => {
+    const { fetch, called } = heldFetch(heldUntil);
+    const client = new OpenParserClient({ apiKey: 'eg_test', maxRetries: 0, fetch });
+
+    const outcome = await settleAfter(
+      client.extract.sync(
+        { ocr_model: 'paddleocr-vl-1.6', llm_model: 'openai/gpt-6-luna', schema: {} } as never,
+        file
+      ),
+      called,
+      heldUntil
+    );
+
+    expect(outcome.error).toBeUndefined();
+    expect(outcome.value).toMatchObject({ id: 'opj_held' });
+  });
+
+  test('a sync request still gives up after the default sync deadline', async () => {
+    const { fetch, called } = heldFetch(null);
+    const client = new OpenParserClient({ apiKey: 'eg_test', maxRetries: 3, fetch });
+
+    const outcome = await settleAfter(
+      client.parse.sync({ ocr_model: 'paddleocr-vl-1.6' }, file),
+      called,
+      DEFAULT_SYNC_TIMEOUT_MS
+    );
+
+    expect(outcome.error).toBeInstanceOf(OpenParserTimeoutError);
+  });
+
+  test('requests the server does not hold keep the 300 s default', async () => {
+    const sends: Array<(c: OpenParserClient) => Promise<unknown>> = [
+      (c) => c.models.ocr(),
+      (c) => c.parse.async({ ocr_model: 'paddleocr-vl-1.6' }, file),
+    ];
+    for (const send of sends) {
+      const { fetch, called } = heldFetch(null);
+      const client = new OpenParserClient({ apiKey: 'eg_test', maxRetries: 0, fetch });
+
+      const outcome = await settleAfter(send(client), called, DEFAULT_TIMEOUT_MS);
+
+      expect(outcome.error).toBeInstanceOf(OpenParserTimeoutError);
+    }
+  });
+
+  test('an explicit timeoutMs still bounds sync requests', async () => {
+    const { fetch, called } = heldFetch(null);
+    const client = new OpenParserClient({
+      apiKey: 'eg_test',
+      timeoutMs: 1_000,
+      maxRetries: 0,
+      fetch,
+    });
+
+    const outcome = await settleAfter(
+      client.parse.sync({ ocr_model: 'paddleocr-vl-1.6' }, file),
+      called,
+      1_000
+    );
+
+    expect(outcome.error).toBeInstanceOf(OpenParserTimeoutError);
+  });
+
+  test('timeoutMs: 0 still disables the deadline for sync requests', async () => {
+    const heldLongerThanAnyDefault = DEFAULT_SYNC_TIMEOUT_MS * 2;
+    const { fetch, called } = heldFetch(heldLongerThanAnyDefault);
+    const client = new OpenParserClient({ apiKey: 'eg_test', timeoutMs: 0, maxRetries: 0, fetch });
+
+    const outcome = await settleAfter(
+      client.parse.sync({ ocr_model: 'paddleocr-vl-1.6' }, file),
+      called,
+      heldLongerThanAnyDefault
+    );
+
+    expect(outcome.error).toBeUndefined();
+    expect(outcome.value).toMatchObject({ id: 'opj_held' });
   });
 });

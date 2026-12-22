@@ -1,5 +1,21 @@
 # @openparser/adapters
 
+## 1.0.40
+
+### Minor Changes
+
+- 00b6d0c: Google Enterprise Document OCR (`google-docai-ocr`) now accepts PDFs of up to 30 pages. The limit stays at 15 pages when you request `symbols`. OpenParser checks page counts and the 40 MB file limit at submission. You can look up these limits with `GET /models/ocr`.
+
+### Patch Changes
+
+- 00b6d0c: OpenParser converts long Azure Document Intelligence, AWS Textract and Mistral OCR documents faster. It also reuses tables that span multiple pages when rendering Markdown.
+- 00b6d0c: Azure Document Intelligence now reports invalid page ranges and locales when you submit a request. The `422 unsupported_ocr_option` error names the option to fix. You can still rename a saved pipeline that has an invalid option.
+- 00b6d0c: OpenParser checks Google Document AI and Amazon Textract results against the number of pages in the submitted document. If pages are missing or duplicated, the job stops before extraction or page charges. The Textract client also checks every response during pagination, including failures after the first response.
+- 00b6d0c: Converting Google Document AI Layout Parser output no longer drops nested content. Paragraphs inside a section and multi-paragraph table cells now keep their text, and each nested block appears as its own element that renders in the markdown after its heading.
+- 00b6d0c: PaddleOCR results now identify inline and display formulas, figure captions, visual footnotes and images in headers and footers. When PaddleOCR omits raster dimensions, the HTTP client reports fallback PDF dimensions in points.
+- 00b6d0c: If Google Document AI finds no readable pages, OpenParser now returns `document_rejected` and explains that the file may be empty or damaged. The Google adapter exposes `inputRejected` and preserves the provider’s reason in `providerCode`.
+- @openparser/schema@1.0.40
+
 ## 1.0.39
 
 ### Patch Changes

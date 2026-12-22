@@ -7,7 +7,17 @@
  * only; saved pipelines and external clients may omit nested flags. Missing /
  * `true` / `{}` additionalProperties are safe to close for extraction. Schema-valued
  * additionalProperties (open maps) change semantics and are rejected with a path.
+ *
+ * Definitions travel with the schema to the provider, so every `$defs` /
+ * `definitions` entry and every schema a local `$ref` reaches is held to the
+ * same rules as an inline subschema. A local `$ref` that reaches nothing is
+ * rejected here: the response validator could not compile it, and would only
+ * find out after the provider call.
  */
+
+import { localRefTokens, resolveLocalRef } from './local-refs';
+import { strictProviderSchema, type LocalSchemaRef } from './optional-fields';
+import type { ProviderSchemaFit } from './provider-schema-limits';
 
 export class StrictExtractionSchemaError extends Error {
   readonly code = 'invalid_schema' as const;
@@ -41,7 +51,21 @@ function canCoerceAdditionalProperties(value: unknown): boolean {
   return isPlainObject(value) && Object.keys(value).length === 0;
 }
 
-function normalizeObjectNode(schema: Record<string, unknown>, path: string): void {
+const DEFINITION_KEYWORDS = ['$defs', 'definitions'] as const;
+
+type Normalization = {
+  /** Nodes already normalized: a node reached twice is normalized once, and a cycle ends. */
+  visited: Set<Record<string, unknown>>;
+  /** `$ref`s met so far, resolved once every inline subschema has been normalized. */
+  refs: Array<{ node: Record<string, unknown>; path: string; scope: Record<string, unknown> }>;
+};
+
+function normalizeObjectNode(
+  schema: Record<string, unknown>,
+  path: string,
+  state: Normalization,
+  scope: Record<string, unknown>
+): void {
   const additional = schema.additionalProperties;
   if (
     additional !== undefined &&
@@ -64,30 +88,48 @@ function normalizeObjectNode(schema: Record<string, unknown>, path: string): voi
     schema.additionalProperties = false;
   }
 
-  // Keep caller-declared required order for idempotent request hashing; only
-  // append missing keys (sorted) so property insertion order cannot reshuffle
-  // an already-complete required list.
-  const propKeys = Object.keys(properties);
-  const propKeySet = new Set(propKeys);
-  const existingRequired = Array.isArray(schema.required)
-    ? schema.required.filter((key): key is string => typeof key === 'string' && propKeySet.has(key))
-    : [];
-  const existingSet = new Set(existingRequired);
-  const missing = propKeys.filter((key) => !existingSet.has(key)).sort();
-  schema.required = [...existingRequired, ...missing];
+  // The job, the pipeline and its request hash need to distinguish an
+  // optional field from one the caller requires. Only the provider sees
+  // missing keys appended to this list.
+  if (schema.required === undefined) schema.required = [];
+  if (
+    !Array.isArray(schema.required) ||
+    schema.required.some((key) => typeof key !== 'string' || !Object.hasOwn(properties, key))
+  ) {
+    throw new StrictExtractionSchemaError(
+      `${path}: required must contain only declared property names`
+    );
+  }
 
   for (const [key, child] of Object.entries(properties)) {
-    normalizeNode(child, `${path}.${key}`);
+    normalizeNode(child, `${path}.${key}`, state, scope);
   }
 }
 
-function normalizeNode(schema: unknown, path: string): void {
+function normalizeNode(
+  schema: unknown,
+  path: string,
+  state: Normalization,
+  parentScope: Record<string, unknown>
+): void {
   if (!isPlainObject(schema)) {
     throw new StrictExtractionSchemaError(`${path}: schema must be an object`);
   }
+  if (state.visited.has(schema)) return;
+  state.visited.add(schema);
+  // Extraction and review both require a synchronous validation result.
+  // An async validator returns a Promise even when the output is invalid.
+  if (schema.$async) {
+    throw new StrictExtractionSchemaError(`${path}: asynchronous schemas are not supported`);
+  }
+  // Only a schema's own resource identifier rebases its descendants' pointers.
+  // A field or definition named "$id" is just a key in a dictionary.
+  const id = schema.$id;
+  const scope = typeof id === 'string' && id && !id.startsWith('#') ? schema : parentScope;
+  if ('$ref' in schema) state.refs.push({ node: schema, path, scope });
 
   if (isObjectSchema(schema)) {
-    normalizeObjectNode(schema, path);
+    normalizeObjectNode(schema, path, state, scope);
   }
 
   const types = typeList(schema);
@@ -97,24 +139,53 @@ function normalizeNode(schema: unknown, path: string): void {
         `${path}: array schemas require items for strict structured outputs`
       );
     }
-    normalizeNode(schema.items, `${path}[]`);
+    normalizeNode(schema.items, `${path}[]`, state, scope);
   }
 
   for (const key of ['anyOf', 'oneOf', 'allOf'] as const) {
     const branch = schema[key];
     if (!Array.isArray(branch)) continue;
-    branch.forEach((child, index) => normalizeNode(child, `${path}.${key}[${index}]`));
+    branch.forEach((child, index) =>
+      normalizeNode(child, `${path}.${key}[${index}]`, state, scope)
+    );
+  }
+
+  for (const keyword of DEFINITION_KEYWORDS) {
+    const definitions = schema[keyword];
+    if (definitions === undefined) continue;
+    if (!isPlainObject(definitions)) {
+      throw new StrictExtractionSchemaError(`${path}.${keyword}: must map names to schemas`);
+    }
+    for (const [name, definition] of Object.entries(definitions)) {
+      normalizeNode(definition, `${path}.${keyword}.${name}`, state, scope);
+    }
   }
 }
 
 /**
- * Deep-clone + normalize a caller extraction schema for strict structured outputs.
- * Mutates only the clone. Throws {@link StrictExtractionSchemaError} when the
- * schema cannot be made strict without changing open-map semantics.
+ * Normalize what each local `$ref` reaches, wherever it sits (usually a
+ * definition the main pass already covered), and reject one that reaches
+ * nothing. Anchors and URLs are left to the validator and the provider.
  */
-export function normalizeStrictExtractionSchema(
-  schema: Record<string, unknown>
-): Record<string, unknown> {
+function normalizeLocalRefTargets(state: Normalization): LocalSchemaRef[] {
+  const resolved: LocalSchemaRef[] = [];
+  // Normalizing a target can append more references to this worklist.
+  for (const { node, path, scope } of state.refs) {
+    const tokens = localRefTokens(node.$ref);
+    if (!tokens) continue;
+    const target = resolveLocalRef(scope, tokens);
+    if (!isPlainObject(target)) {
+      throw new StrictExtractionSchemaError(
+        `${path}: $ref ${String(node.$ref)} does not resolve to an object schema in this document`
+      );
+    }
+    resolved.push({ node, target, tokens, scope });
+    normalizeNode(target, String(node.$ref), state, scope);
+  }
+  return resolved;
+}
+
+function normalize(schema: Record<string, unknown>) {
   const clone = structuredClone(schema) as Record<string, unknown>;
   const types = typeList(clone);
   const isObjectRoot =
@@ -126,6 +197,42 @@ export function normalizeStrictExtractionSchema(
       '$: extraction schema root must be an object for strict structured outputs'
     );
   }
-  normalizeNode(clone, '$');
-  return clone;
+  const state: Normalization = { visited: new Set(), refs: [] };
+  normalizeNode(clone, '$', state, clone);
+  const refs = normalizeLocalRefTargets(state);
+  return { clone, nodes: state.visited, refs };
+}
+
+/** Close object shapes while retaining the caller's required fields for storage and validation. */
+export function normalizeExtractionSchema(
+  schema: Record<string, unknown>
+): Record<string, unknown> {
+  return normalize(schema).clone;
+}
+
+/** Build the provider request together with the inverse for its optional fields. */
+export function prepareStrictExtractionSchema(schema: Record<string, unknown>): ProviderSchemaFit {
+  const { clone, nodes, refs } = normalize(schema);
+  const objects = [];
+  for (const node of nodes) {
+    // AJV accepts OpenAPI's nullable flag. The provider expects JSON Schema.
+    if (typeof node.nullable === 'boolean') {
+      const types = typeList(node);
+      if (node.nullable && types.length && !types.includes('null')) node.type = [...types, 'null'];
+      delete node.nullable;
+    }
+    if (isObjectSchema(node)) objects.push(node);
+  }
+  return strictProviderSchema(clone, objects, refs);
+}
+
+/**
+ * Deep-clone and normalize for strict structured outputs. Optional fields
+ * become required and accept null on the wire. Persist the caller's schema
+ * with normalizeExtractionSchema instead, so optionality survives the trip.
+ */
+export function normalizeStrictExtractionSchema(
+  schema: Record<string, unknown>
+): Record<string, unknown> {
+  return prepareStrictExtractionSchema(schema).schema;
 }

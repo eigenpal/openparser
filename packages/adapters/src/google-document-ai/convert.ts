@@ -78,6 +78,9 @@ function parsedOcrDocument(input: MapGoogleDocumentAiInput): ParsedDocument {
   if (!Array.isArray(rawPages)) {
     throw new GoogleDocumentAiAdapterError('Google Document AI returned no document pages');
   }
+  if (rawPages.length !== response.page_count) {
+    throw new GoogleDocumentAiAdapterError('Google Document AI page count mismatch');
+  }
 
   const pages: DocumentPage[] = [];
   const elements: DocumentElement[] = [];
@@ -86,7 +89,9 @@ function parsedOcrDocument(input: MapGoogleDocumentAiInput): ParsedDocument {
 
   for (let pageIndex = 0; pageIndex < rawPages.length; pageIndex++) {
     const value = rawPages[pageIndex];
-    if (!isRecord(value)) continue;
+    if (!isRecord(value) || Array.isArray(value)) {
+      throw new GoogleDocumentAiAdapterError('Google Document AI returned an invalid page');
+    }
     const pageNumber = pageIndex + 1;
     const dimensions = readGoogleDimensions(value.dimension);
     const pageElementIds: string[] = [];
@@ -500,7 +505,8 @@ function addLayoutParserBlock(input: {
     native_type: 'layout_block',
   };
   if (isRecord(input.raw.textBlock)) {
-    const value = readString(input.raw.textBlock.text) ?? layoutTextFromBlocks(input.raw.blocks);
+    const value =
+      readString(input.raw.textBlock.text) ?? layoutTextFromBlocks(layoutChildBlocks(input.raw));
     input.elements.push({
       id: input.id,
       kind: 'text',
@@ -558,18 +564,17 @@ function addLayoutParserBlock(input: {
     outputPage.element_ids.push(input.id);
     outputPage.reading_order.push(input.id);
   }
-  if (Array.isArray(input.raw.blocks)) {
-    for (let index = 0; index < input.raw.blocks.length; index++) {
-      const childId = `${input.id}-child-${index}`;
-      if (
-        addLayoutParserBlock({
-          ...input,
-          raw: input.raw.blocks[index],
-          id: childId,
-        })
-      ) {
-        input.relations.push({ type: 'contains', from_id: input.id, to_id: childId });
-      }
+  // `contains` from a content element tells the renderer its text already covers the
+  // child, so the child is hidden. A text block with its own text (a heading) does not
+  // cover its child blocks: they follow it in reading order and render on their own.
+  const containsChildren = !(
+    isRecord(input.raw.textBlock) && readString(input.raw.textBlock.text) !== undefined
+  );
+  const children = layoutChildBlocks(input.raw);
+  for (let index = 0; index < children.length; index++) {
+    const childId = `${input.id}-child-${index}`;
+    if (addLayoutParserBlock({ ...input, raw: children[index], id: childId }) && containsChildren) {
+      input.relations.push({ type: 'contains', from_id: input.id, to_id: childId });
     }
   }
   return input.id;
@@ -872,6 +877,20 @@ function polygonBox(points: Point[], width: number, height: number): Geometry['b
   return { left, top, right, bottom };
 }
 
+/**
+ * A layout block's child blocks. Google nests them in `textBlock.blocks`
+ * (a section's paragraphs); list entries and table cells carry `blocks`
+ * directly, which is also read for payloads that put it on the block.
+ */
+function layoutChildBlocks(block: Record<string, unknown>): unknown[] {
+  const own = Array.isArray(block.blocks) ? block.blocks : [];
+  const text =
+    isRecord(block.textBlock) && Array.isArray(block.textBlock.blocks)
+      ? block.textBlock.blocks
+      : [];
+  return [...text, ...own];
+}
+
 function layoutTextFromBlocks(value: unknown): string {
   if (!Array.isArray(value)) return '';
   const parts: string[] = [];
@@ -880,7 +899,7 @@ function layoutTextFromBlocks(value: unknown): string {
     if (isRecord(block.textBlock) && readString(block.textBlock.text)) {
       parts.push(readString(block.textBlock.text)!);
     }
-    const nested = layoutTextFromBlocks(block.blocks);
+    const nested = layoutTextFromBlocks(layoutChildBlocks(block));
     if (nested) parts.push(nested);
     if (isRecord(block.listBlock)) {
       const list = layoutTextFromBlocks(block.listBlock.listEntries);

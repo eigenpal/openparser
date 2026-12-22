@@ -33,8 +33,7 @@ export function validateLineageGraph(doc: LineageDocument): void {
   };
   const requireConfidenceRefs = (
     confidence:
-      | { sources?: ReadonlyArray<{ type: keyof typeof idsOfKind; id: string }> }
-      | undefined,
+      { sources?: ReadonlyArray<{ type: keyof typeof idsOfKind; id: string }> } | undefined,
     where: string
   ) => {
     for (const source of confidence?.sources ?? []) {

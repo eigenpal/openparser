@@ -300,26 +300,39 @@ function addLinesAndWords(
   }
 }
 
+/**
+ * Parents each line with the first paragraph, in element order, that shares a page with it
+ * and whose spans contain the line's spans. Paragraphs are bucketed by page in that order,
+ * so each line scans only its own pages' paragraphs instead of the whole document.
+ */
 function addParagraphLineRelations(
   elements: DocumentElement[],
   relations: DocumentRelation[]
 ): void {
-  const paragraphs = elements.filter(
-    (element) => element.kind === 'text' && element.source?.native_type === 'paragraph'
-  );
-  const lines = elements.filter((element) => element.kind === 'text' && element.role === 'line');
-  for (const line of lines) {
-    if (line.kind !== 'text') continue;
-    const parent = paragraphs.find(
-      (paragraph) =>
-        paragraph.kind === 'text' &&
-        spansInside(line.spans, paragraph.spans) &&
-        line.locations.some((lineLocation) =>
-          paragraph.locations.some(
-            (paragraphLocation) => paragraphLocation.page_number === lineLocation.page_number
-          )
-        )
-    );
+  type Candidate = { order: number; id: string; spans: TextSpan[] };
+  const paragraphsByPage = new Map<number, Candidate[]>();
+  let order = 0;
+  for (const element of elements) {
+    if (element.kind !== 'text' || element.source?.native_type !== 'paragraph') continue;
+    const candidate = { order: order++, id: element.id, spans: element.spans };
+    for (const pageNumber of unique(element.locations.map((location) => location.page_number))) {
+      const paragraphs = paragraphsByPage.get(pageNumber);
+      if (paragraphs) paragraphs.push(candidate);
+      else paragraphsByPage.set(pageNumber, [candidate]);
+    }
+  }
+  for (const line of elements) {
+    if (line.kind !== 'text' || line.role !== 'line') continue;
+    let parent: Candidate | undefined;
+    for (const pageNumber of unique(line.locations.map((location) => location.page_number))) {
+      for (const paragraph of paragraphsByPage.get(pageNumber) ?? []) {
+        if (parent && paragraph.order >= parent.order) break;
+        if (spansInside(line.spans, paragraph.spans)) {
+          parent = paragraph;
+          break;
+        }
+      }
+    }
     if (parent) {
       relations.push({ type: 'contains', from_id: parent.id, to_id: line.id });
     }

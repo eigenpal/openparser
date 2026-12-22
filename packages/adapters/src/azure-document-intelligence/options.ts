@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AzureDiError } from './errors';
+import { AzureDiError, AzureDiOptionError } from './errors';
 
 /**
  * Public Azure Document Intelligence parse options for OpenParser cloud clients.
@@ -75,6 +75,10 @@ const LOCALE_PATTERN = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/;
 const MAX_LOCALE_CHARS = 35;
 const MAX_PAGES_CHARS = 128;
 
+const LOCALE_REASON =
+  'must be a language tag that starts with a lowercase language code, such as "en", "en-US" or "zh-Hans"';
+const PAGES_SYNTAX_REASON = 'must be page numbers or ranges separated by commas, such as "1-3,5"';
+
 export type ResolvedAzureDiAnalyzeParams = {
   /** Comma-separated REST feature list, or undefined when none enabled. */
   features?: string;
@@ -101,96 +105,115 @@ export function azureDiOptionsSchemaForModel(
     : AzureDiReadParseOptionsSchema;
 }
 
+function parseWithSchema<T>(schema: z.ZodType<T>, options: unknown): T {
+  const parsed = schema.safeParse(options ?? {});
+  if (parsed.success) return parsed.data;
+  const issue = parsed.error.issues[0];
+  const unrecognized = (issue as { keys?: unknown } | undefined)?.keys;
+  const option =
+    issue?.path[0] != null
+      ? String(issue.path[0])
+      : Array.isArray(unrecognized) && typeof unrecognized[0] === 'string'
+        ? unrecognized[0]
+        : '(root)';
+  throw new AzureDiOptionError(option, issue?.message ?? 'is invalid');
+}
+
 export function parseAzureDiParseOptions(
   modelId: string,
   options: unknown
 ): AzureParseOptions | AzureDiReadParseOptions {
-  const schema = azureDiOptionsSchemaForModel(modelId);
-  const parsed = schema.safeParse(options ?? {});
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    throw new AzureDiError(
-      issue
-        ? `Azure Document Intelligence option invalid: ${issue.path.join('.') || '(root)'} ${issue.message}`
-        : 'Azure Document Intelligence options are invalid',
-      false
-    );
-  }
-  return parsed.data;
+  return parseWithSchema(azureDiOptionsSchemaForModel(modelId), options);
 }
 
-function validateLocale(locale: string): string {
-  if (locale !== locale.trim() || locale.length === 0) {
-    throw new AzureDiError(
-      'Azure Document Intelligence locale must be a non-empty trimmed language tag',
-      false
-    );
-  }
-  if (locale.length > MAX_LOCALE_CHARS || !LOCALE_PATTERN.test(locale)) {
-    throw new AzureDiError(
-      `Azure Document Intelligence locale is invalid: ${locale.slice(0, 64)}`,
-      false
-    );
-  }
-  return locale;
-}
+type PageRange = { label: string; start: number; end: number };
 
-function parsePagesSelection(pages: string, documentPageCount: number): number {
-  if (pages !== pages.trim() || pages.length === 0) {
-    throw new AzureDiError(
-      'Azure Document Intelligence pages must be a non-empty trimmed page range string',
-      false
-    );
-  }
+/** Read a `pages` value into ranges. Never enumerates pages, so huge ranges cost nothing. */
+function parsePageRanges(pages: string): PageRange[] {
   if (pages.length > MAX_PAGES_CHARS || !PAGES_QUERY_PATTERN.test(pages)) {
-    throw new AzureDiError(
-      `Azure Document Intelligence pages is invalid: ${pages.slice(0, 64)}`,
-      false
-    );
+    throw new AzureDiOptionError('pages', PAGES_SYNTAX_REASON);
   }
+  return pages.split(',').map((segment) => {
+    const label = segment.trim();
+    const [, first, last] = /^(\d+)(?:-(\d+))?$/.exec(label) ?? [];
+    const start = Number(first);
+    const end = last === undefined ? start : Number(last);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) {
+      throw new AzureDiOptionError('pages', 'contains a page number that is too large');
+    }
+    if (start < 1) {
+      throw new AzureDiOptionError('pages', `range "${label}" is invalid: page numbers start at 1`);
+    }
+    if (end < start) {
+      throw new AzureDiOptionError(
+        'pages',
+        `range "${label}" is invalid: write each range from the lower page to the higher, such as "1-3"`
+      );
+    }
+    return { label, start, end };
+  });
+}
+
+/** Distinct pages the ranges select. Every range must end on a page the document has. */
+function countSelectedPages(ranges: PageRange[], documentPageCount: number): number {
   if (!Number.isInteger(documentPageCount) || documentPageCount < 1) {
     throw new AzureDiError(
       `Azure Document Intelligence document page count is invalid: ${documentPageCount}`,
       false
     );
   }
-
   const selected = new Set<number>();
-  for (const segment of pages.split(',')) {
-    const part = segment.trim();
-    const range = /^(\d+)(?:-(\d+))?$/.exec(part);
-    if (!range) {
-      throw new AzureDiError(
-        `Azure Document Intelligence pages is invalid: ${pages.slice(0, 64)}`,
-        false
+  for (const range of ranges) {
+    if (range.end > documentPageCount) {
+      throw new AzureDiOptionError(
+        'pages',
+        `range "${range.label}" goes past the end of the document, which has ${documentPageCount} ${documentPageCount === 1 ? 'page' : 'pages'}`,
+        documentPageCount
       );
     }
-    const start = Number(range[1]);
-    const end = range[2] === undefined ? start : Number(range[2]);
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start) {
-      throw new AzureDiError(`Azure Document Intelligence pages range is invalid: ${part}`, false);
-    }
-    if (end > documentPageCount) {
-      throw new AzureDiError(
-        `Azure Document Intelligence pages ${part} exceeds document page count ${documentPageCount}`,
-        false
-      );
-    }
-    for (let page = start; page <= end; page += 1) {
+    for (let page = range.start; page <= range.end; page += 1) {
       selected.add(page);
     }
-  }
-
-  if (selected.size === 0) {
-    throw new AzureDiError('Azure Document Intelligence pages selected no pages', false);
   }
   return selected.size;
 }
 
+function checkAzureDiOptions(
+  modelId: string | undefined,
+  options: unknown
+): { validated: AzureParseOptions | AzureDiReadParseOptions; ranges: PageRange[] | null } {
+  const validated = modelId
+    ? parseAzureDiParseOptions(modelId, options)
+    : parseWithSchema(AzureDiLayoutParseOptionsSchema, options);
+  const ranges = validated.pages != null ? parsePageRanges(validated.pages) : null;
+  if (
+    validated.locale != null &&
+    (validated.locale.length > MAX_LOCALE_CHARS || !LOCALE_PATTERN.test(validated.locale))
+  ) {
+    throw new AzureDiOptionError('locale', LOCALE_REASON);
+  }
+  return { validated, ranges };
+}
+
 /**
- * Validate public options and resolve REST analyze query parameters.
+ * Check the options that do not depend on the document: the model's option
+ * shape, the locale tag and the page-range syntax. API admission runs this
+ * before it reads the source; `resolveAzureDiAnalyzeParams` runs the same
+ * checks in the worker, so both refuse the same values with the same
+ * `AzureDiOptionError`. Pass `modelId` so Layout-only features fail on Read.
+ */
+export function validateAzureDiParseOptions(
+  modelId: string | undefined,
+  options: unknown
+): AzureParseOptions | AzureDiReadParseOptions {
+  return checkAzureDiOptions(modelId, options).validated;
+}
+
+/**
+ * Validate public options against the document and resolve REST analyze query
+ * parameters. API admission calls it with the admitted page count and the
+ * worker with the page count it reads, before any request is sent.
  * Omitted options leave features/locale/pages unset (current default behavior).
- * Pass `modelId` when available so Layout-only features are rejected on Read.
  */
 export function resolveAzureDiAnalyzeParams(input: {
   documentPageCount: number;
@@ -202,22 +225,7 @@ export function resolveAzureDiAnalyzeParams(input: {
     return { expectedPageCount: input.documentPageCount };
   }
 
-  const validated = (() => {
-    if (input.modelId) {
-      return parseAzureDiParseOptions(input.modelId, options);
-    }
-    const parsed = AzureDiLayoutParseOptionsSchema.safeParse(options);
-    if (!parsed.success) {
-      const issue = parsed.error.issues[0];
-      throw new AzureDiError(
-        issue
-          ? `Azure Document Intelligence option invalid: ${issue.path.join('.') || '(root)'} ${issue.message}`
-          : 'Azure Document Intelligence options are invalid',
-        false
-      );
-    }
-    return parsed.data;
-  })();
+  const { validated, ranges } = checkAzureDiOptions(input.modelId, options);
 
   const features: string[] = [];
   for (const key of FEATURE_OPTION_KEYS) {
@@ -227,22 +235,12 @@ export function resolveAzureDiAnalyzeParams(input: {
     }
   }
 
-  let expectedPageCount = input.documentPageCount;
-  let pages: string | undefined;
-  if (validated.pages != null) {
-    expectedPageCount = parsePagesSelection(validated.pages, input.documentPageCount);
-    pages = validated.pages;
-  }
-
-  let locale: string | undefined;
-  if (validated.locale != null) {
-    locale = validateLocale(validated.locale);
-  }
-
   return {
     ...(features.length > 0 ? { features: features.join(',') } : {}),
-    ...(locale !== undefined ? { locale } : {}),
-    ...(pages !== undefined ? { pages } : {}),
-    expectedPageCount,
+    ...(validated.locale != null ? { locale: validated.locale } : {}),
+    ...(validated.pages != null ? { pages: validated.pages } : {}),
+    expectedPageCount: ranges
+      ? countSelectedPages(ranges, input.documentPageCount)
+      : input.documentPageCount,
   };
 }

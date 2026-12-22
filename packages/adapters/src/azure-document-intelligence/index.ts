@@ -20,7 +20,7 @@ export {
   type AzureDocumentIntelligenceAnalyzeResult,
   type MapAzureDocumentIntelligenceInput,
 } from './convert';
-export { AzureDocumentIntelligenceAdapterError } from './errors';
+export { AzureDiOptionError, AzureDocumentIntelligenceAdapterError } from './errors';
 export {
   AzureDiLayoutParseOptionsSchema,
   AzureDiReadParseOptionsSchema,
@@ -28,6 +28,7 @@ export {
   azureDiOptionsSchemaForModel,
   azureModelSupportsKeyValuePairs,
   parseAzureDiParseOptions,
+  validateAzureDiParseOptions,
   type AzureDiReadParseOptions,
   type ResolvedAzureDiAnalyzeParams,
 } from './options';

@@ -2,6 +2,7 @@ import type { OpenParserClient, ParseRequest } from '@openparser/sdk';
 import { createSdkClient } from '../../lib/client';
 import { requireApiKey, resolveConfig } from '../../lib/config';
 import { readFileBlob, readJsonFile } from '../../lib/fs-helpers';
+import { resolveSyncResult } from '../../lib/sync-job';
 import { success, writeJson } from '../../lib/ui';
 
 type ParseBatchRequest = Parameters<OpenParserClient['parse']['batch']>[0]['body']['request'];
@@ -48,9 +49,10 @@ export async function parseSync(filePath: string | undefined, opts: ParseOpts): 
   const client = createSdkClient(config);
   const request = buildParseRequest(opts);
   const file = filePath ? readFileBlob(filePath) : undefined;
-  const result = await client.parse.sync(request, file, {
+  const response = await client.parse.sync(request, file, {
     idempotencyKey: opts.idempotencyKey,
   });
+  const result = await resolveSyncResult(client, response);
 
   writeJson(result);
   if (!opts.json) success('Parse completed.');

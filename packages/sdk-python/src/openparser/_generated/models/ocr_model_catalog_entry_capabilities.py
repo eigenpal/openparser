@@ -8,6 +8,7 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from ..types import UNSET, Unset
 from typing import cast
 
 if TYPE_CHECKING:
@@ -30,6 +31,9 @@ class OcrModelCatalogEntryCapabilities:
             markdown (bool):
             regions (bool):
             options (OcrModelCatalogEntryCapabilitiesOptions):
+            tables (bool | Unset): True when parse output can contain structured `table` elements (rows,
+                columns and cells); false when this model never returns them. Hosts that predate this
+                field omit it, so treat a missing value as unknown, not as false.
      """
 
     parse: bool
@@ -37,6 +41,7 @@ class OcrModelCatalogEntryCapabilities:
     markdown: bool
     regions: bool
     options: OcrModelCatalogEntryCapabilitiesOptions
+    tables: bool | Unset = UNSET
 
 
 
@@ -54,6 +59,8 @@ class OcrModelCatalogEntryCapabilities:
 
         options = self.options.to_dict()
 
+        tables = self.tables
+
 
         field_dict: dict[str, Any] = {}
 
@@ -64,6 +71,8 @@ class OcrModelCatalogEntryCapabilities:
             "regions": regions,
             "options": options,
         })
+        if tables is not UNSET:
+            field_dict["tables"] = tables
 
         return field_dict
 
@@ -86,12 +95,15 @@ class OcrModelCatalogEntryCapabilities:
 
 
 
+        tables = d.pop("tables", UNSET)
+
         ocr_model_catalog_entry_capabilities = cls(
             parse=parse,
             extract_source=extract_source,
             markdown=markdown,
             regions=regions,
             options=options,
+            tables=tables,
         )
 
         return ocr_model_catalog_entry_capabilities

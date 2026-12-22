@@ -27,8 +27,12 @@ import {
   type GroundedExtractionInput,
   type GroundedExtractionResult,
 } from './run-types';
-import { normalizeStrictExtractionSchema, StrictExtractionSchemaError } from './strict-schema';
-import { validateOutput, validateParsedValue } from './validate';
+import {
+  normalizeExtractionSchema,
+  prepareStrictExtractionSchema,
+  StrictExtractionSchemaError,
+} from './strict-schema';
+import { compileOutputValidator, validateOutput } from './validate';
 
 export {
   ExtractionSchemaFailure,
@@ -44,7 +48,7 @@ export {
  */
 export function isGroundedExtractionSchemaSupported(schema: Record<string, unknown>): boolean {
   try {
-    transformSchemaForGrounding(normalizeStrictExtractionSchema(schema));
+    transformSchemaForGrounding(normalizeExtractionSchema(schema));
     return true;
   } catch (error) {
     if (
@@ -78,8 +82,9 @@ export type {
  * parse/validate, unwrap, and citation assembly.
  *
  * Hosts inject `complete` for one structured-output attempt and optional
- * fencing hooks. Invalid caller schemas throw `StrictExtractionSchemaError`
- * before any completion. Exhausted schema repair throws `ExtractionSchemaFailure`.
+ * fencing hooks. Invalid caller schemas, including ones the response validator
+ * cannot compile, throw `StrictExtractionSchemaError` before any completion.
+ * Exhausted schema repair throws `ExtractionSchemaFailure`.
  */
 export async function runGroundedExtraction(
   input: GroundedExtractionInput
@@ -92,21 +97,24 @@ export async function runGroundedExtraction(
 
   let callerSchema: Record<string, unknown>;
   try {
-    callerSchema = normalizeStrictExtractionSchema(input.schema);
+    callerSchema = normalizeExtractionSchema(input.schema);
   } catch (error) {
     if (error instanceof StrictExtractionSchemaError) throw error;
     const reason = error instanceof Error ? error.message : 'invalid extraction schema';
     throw new StrictExtractionSchemaError(reason);
   }
 
-  const modelSchema = grounded
+  const envelope = grounded
     ? transformSchemaForGrounding(callerSchema)
     : providerSafeExtractionSchema(callerSchema);
-  const responseSchema = grounded ? relaxGroundingNarrative(modelSchema) : modelSchema;
+  const responseSchema = grounded ? relaxGroundingNarrative(envelope) : envelope;
+  const validateResponse = compileOutputValidator(responseSchema);
+  const validateCaller = grounded ? compileOutputValidator(callerSchema) : validateResponse;
   // Provider budgets (Anthropic: 16 union / 24 optional parameters) change only
   // what is sent; responses are restored and validated against `responseSchema`.
+  const strict = prepareStrictExtractionSchema(envelope);
   const providerFit = fitSchemaToProviderLimits(
-    modelSchema,
+    strict.schema,
     structuredOutputSchemaLimitsForModel(input.llmModel)
   );
   const documentText = grounded
@@ -159,7 +167,10 @@ export async function runGroundedExtraction(
       throw error;
     }
 
-    const modelValidation = validateOutput(raw.content, responseSchema, providerFit.restore);
+    // Reverse the wire transforms before validation and leaf enumeration.
+    const modelValidation = validateOutput(raw.content, validateResponse, (value) =>
+      strict.restore(providerFit.restore(value))
+    );
     let acceptedOutput: Record<string, unknown> | null = null;
     let grounding: ExtractionGroundingResult | undefined;
     let validationErrors = modelValidation.validationErrors;
@@ -178,7 +189,7 @@ export async function runGroundedExtraction(
             },
           ];
         } else {
-          const originalValidation = validateParsedValue(output, callerSchema);
+          const originalValidation = validateCaller(output);
           if (originalValidation.schemaError) {
             schemaError = originalValidation.schemaError;
             validationErrors = originalValidation.validationErrors;

@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { perPageGraphReadGrowth } from '../test-fixtures/graph-reads';
 import {
   MistralAdapterError,
   mapMistralOcrResponseToParsedDocument,
@@ -13,6 +14,58 @@ const FIXTURES_DIR = join(dirname(fileURLToPath(import.meta.url)), '../../fixtur
 
 function loadJson<T>(path: string): T {
   return JSON.parse(readFileSync(path, 'utf8')) as T;
+}
+
+/**
+ * Pages with typed blocks, a native table and word scores for both; every fifth page has
+ * no blocks, so its markdown comes from Mistral as is.
+ */
+function syntheticMistralInput(pageCount: number): MapMistralOcrResponseInput {
+  const pages = [];
+  for (let index = 0; index < pageCount; index++) {
+    const tableId = `tbl-${index}.html`;
+    const blocks = [
+      { type: 'title', content: `# Page ${index + 1}` },
+      ...[0, 1, 2].map((block) => ({
+        type: 'text',
+        content: Array.from({ length: 8 }, (_, word) => `w${block}${word}`).join(' '),
+      })),
+      { type: 'table', content: `[${tableId}](${tableId})` },
+    ];
+    const markdown = blocks.map((block) => block.content).join('\n\n');
+    let cursor = 0;
+    const words = markdown
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((text) => {
+        const start = markdown.indexOf(text, cursor);
+        cursor = start + text.length;
+        return { text, confidence: 0.9, start_index: start };
+      });
+    pages.push({
+      index,
+      markdown,
+      dimensions: { width: 1000, height: 1200 },
+      ...(index % 5 === 4 ? {} : { blocks }),
+      tables: [
+        {
+          id: tableId,
+          format: 'html',
+          content: '<table><tr><td>Total</td><td>42</td></tr></table>',
+          word_confidence_scores: [
+            { text: 'Total', confidence: 0.9, start_index: 0 },
+            { text: '42', confidence: 0.8, start_index: 6 },
+          ],
+        },
+      ],
+      confidence_scores: { average_page_confidence_score: 0.9, word_confidence_scores: words },
+    });
+  }
+  return {
+    documentId: 'doc-mistral-scale',
+    expectedPages: pageCount,
+    payload: { model: 'mistral-ocr-4-1', pages },
+  };
 }
 
 describe('mapMistralOcrResponseToParsedDocument golden fixtures', () => {
@@ -424,5 +477,40 @@ describe('mapMistralOcrResponseToParsedDocument unit cases', () => {
       ])
     );
     expect(ParsedDocumentSchema.safeParse(parsed).success).toBe(true);
+  });
+});
+
+describe('mapMistralOcrResponseToParsedDocument page markdown', () => {
+  test('keeps one markdown part per page, including pages that render empty', () => {
+    const parsed = mapMistralOcrResponseToParsedDocument({
+      documentId: 'doc',
+      expectedPages: 4,
+      payload: {
+        pages: [
+          {
+            markdown: '# One\n\nFirst page',
+            blocks: [
+              { type: 'title', content: '# One' },
+              { type: 'text', content: 'First page' },
+            ],
+          },
+          { markdown: '# Two\n\nNative page' },
+          { markdown: '', blocks: [{ type: 'text', content: '   ' }] },
+          { markdown: 'Last page', blocks: [{ type: 'text', content: 'Last page' }] },
+        ],
+      },
+    });
+
+    expect(parsed.markdown).toBe('## One\n\nFirst page\n\n# Two\n\nNative page\n\n\n\nLast page');
+  });
+
+  test('conversion work grows linearly with page count', () => {
+    // Each typed page used to re-index every element and relation of the document.
+    const growth = perPageGraphReadGrowth(
+      syntheticMistralInput,
+      mapMistralOcrResponseToParsedDocument,
+      10
+    );
+    expect(growth).toBeLessThan(1.5);
   });
 });

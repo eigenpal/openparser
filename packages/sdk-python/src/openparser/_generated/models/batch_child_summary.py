@@ -50,8 +50,10 @@ class BatchChildSummary:
                 failed children from results.
             output_format (OcrOutputFormat):
             error (JobFailure | Unset):
-            result (ExtractionTerminalResult | ParsedDocument | RawParseResult | Unset): Terminal child result when `status`
-                is `succeeded`.
+            result (ExtractionTerminalResult | ParsedDocument | RawParseResult | Unset): Optional result for a succeeded
+                child. A page can include up to 16 MiB of stored
+                results. If omitted, use this child's `job_id` with `GET /jobs/{id}` for extraction
+                or `GET /jobs/{id}/result` for parsing.
      """
 
     client_item_id: str

@@ -16,6 +16,28 @@ function tinyPng(): Uint8Array {
 }
 
 describe('Paddle HPS HTTP client', () => {
+  test.each([
+    ['image/png', tinyPng()],
+    // JPEG SOF0 header with a 1x1 raster.
+    ['image/jpeg', Uint8Array.from([0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 1, 0, 1, 1, 1, 0x11, 0])],
+  ] as const)(
+    'rejects duplicate layouts and inconsistent page metadata for one %s',
+    async (mediaType, content) => {
+      const page = { prunedResult: { parsing_res_list: [] } };
+      const result = { layoutParsingResults: [page, page], dataInfo: { pages: [{}, {}] } };
+      const client = createHttpHpsClient({
+        baseUrl: 'http://paddle.internal:8080',
+        fetchImpl: async () => Response.json({ errorCode: 0, result }),
+      });
+      const input = { documentId: 'doc-image', mediaType, content };
+      await expect(client.parse(input)).rejects.toThrow('HPS page-count mismatch');
+      result.layoutParsingResults.pop();
+      await expect(client.parse(input)).rejects.toThrow('HPS page-metadata mismatch');
+      result.dataInfo.pages.pop();
+      expect((await client.parse(input)).canonical.pages).toHaveLength(1);
+    }
+  );
+
   test('uses the raw Paddle health and layout endpoints', async () => {
     const requests: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
     const client = createHttpHpsClient({
@@ -76,6 +98,32 @@ describe('Paddle HPS HTTP client', () => {
         visualize: false,
       },
     });
+  });
+
+  test('labels fallback PDF dimensions as points and returned raster dimensions as pixels', async () => {
+    const pdf = await PDFDocument.create();
+    pdf.addPage([612, 792]);
+    pdf.addPage([612, 792]);
+    const client = createHttpHpsClient({
+      baseUrl: 'http://paddle.internal:8080',
+      fetchImpl: async () =>
+        Response.json({
+          errorCode: 0,
+          result: {
+            layoutParsingResults: [
+              { prunedResult: { parsing_res_list: [] } },
+              { prunedResult: { width: 1224, height: 1584, parsing_res_list: [] } },
+            ],
+          },
+        }),
+    });
+    const { canonical } = await client.parse({
+      content: await pdf.save(),
+      mediaType: 'application/pdf',
+      documentId: 'doc-pdf',
+    });
+    expect(canonical.pages[0]).toMatchObject({ width: 612, height: 792, unit: 'point' });
+    expect(canonical.pages[1]).toMatchObject({ width: 1224, height: 1584, unit: 'pixel' });
   });
 
   test('chunks large PDFs without imposing a document page limit', async () => {

@@ -22,8 +22,8 @@ T = TypeVar("T", bound="ExtractionUsageTotals")
 @_attrs_define
 class ExtractionUsageTotals:
     """ Aggregated customer retail OpenRouter usage for transparency. `cost_usd` is the
-    customer charge, not raw provider list cost. Distinct from the customer
-    USD $0.001/page (0.1 credits/page) OCR charge recorded by Eigenpal billing.
+    customer charge, not raw provider list cost. Distinct from the OCR page charge
+    (the OCR model's retail price per page) recorded by EigenPal billing.
 
         Attributes:
             input_tokens (int | Unset):

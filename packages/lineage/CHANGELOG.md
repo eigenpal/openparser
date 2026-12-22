@@ -1,5 +1,9 @@
 # @openparser/lineage
 
+## 1.0.40
+
+No changes in this release.
+
 ## 1.0.39
 
 ### Patch Changes

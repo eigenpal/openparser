@@ -90,8 +90,10 @@ import {
 import { mapLayoutResultsToParsedDocument } from '@openparser/adapters/paddle';
 ```
 
-Pass the `layoutParsingResults` returned by HPS. You can also provide page
-dimensions and a map of figure URLs.
+Pass the `layoutParsingResults` returned by HPS and the source page dimensions.
+The converter uses the reported raster dimensions in pixels when available.
+If your fallback dimensions are PDF points, set `fallbackUnit: 'point'`.
+The HTTP client sets this automatically for PDFs. You can also provide a map of figure URLs.
 
 Your application calls the provider and stores extracted figures. Pass the
 response to the adapter for conversion.
@@ -172,7 +174,7 @@ const client = createGoogleDocumentAiClient({
 });
 ```
 
-Synchronous `ProcessDocument` for Enterprise OCR accepts at most **15 PDF pages** per request.
+Synchronous `ProcessDocument` for Enterprise OCR accepts at most **15 PDF pages** per request, or **30** with `imagelessMode: true` (`googleDocumentAiSyncMaxPdfPages({ imagelessMode })` returns the cap for your settings), and files of up to 40 MB (`GOOGLE_DOCAI_SYNC_MAX_FILE_BYTES`).
 
 ## AWS Textract client
 
@@ -190,7 +192,10 @@ const { canonical } = await client.parse({
 });
 ```
 
-Starts async Textract jobs against an existing S3 object and polls with pagination.
+The client starts async Textract jobs against an existing S3 object and polls with pagination.
+It checks that the response includes one `PAGE` block for every page reported by Textract.
+An `AwsTextractError` with `dispatchAmbiguous: true` means the job completed but the returned
+pages could not be verified.
 
 ## License
 

@@ -1,5 +1,20 @@
 # @openparser/extract
 
+## 1.0.40
+
+### Minor Changes
+
+- 00b6d0c: Extraction respects the fields you mark as required. A missing optional field can now be left out of the result without a repair attempt. Fields that allow `null` keep explicit nulls, including in nested objects and array items. Existing pipelines keep their saved required fields.
+
+### Patch Changes
+
+- 00b6d0c: Extraction with Claude models can fit more schemas that use shared definitions, tagged unions and nested nullable fields. OpenParser also rejects unresolved references and invalid patterns before calling a model.
+
+  When an array contains invalid items, extraction and review validation now stop at the first invalid item. This keeps error reports small for long documents.
+
+- @openparser/lineage@1.0.40
+  - @openparser/schema@1.0.40
+
 ## 1.0.39
 
 ### Patch Changes

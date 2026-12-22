@@ -1,5 +1,18 @@
 # @openparser/cli
 
+## 1.0.40
+
+### Patch Changes
+
+- 00b6d0c: The TypeScript and Python SDKs now wait up to 420 seconds by default for synchronous parse and extract calls. This gives the API time to return a job ID when processing exceeds its five-minute wait. Explicit timeouts still apply and other requests keep their 300-second default.
+
+  When the API returns a job ID, `openparser parse sync` and `openparser extract sync` poll for up to five more minutes. If the job still needs time, the CLI prints its ID and the command to resume.
+
+- Updated dependencies [00b6d0c]
+- Updated dependencies [00b6d0c]
+- Updated dependencies [00b6d0c]
+  - @openparser/sdk@1.0.40
+
 ## 1.0.39
 
 ### Patch Changes

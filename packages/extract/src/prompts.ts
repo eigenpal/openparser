@@ -3,6 +3,7 @@ import type { ExtractionRepairFeedback } from './run-types';
 /** Canonical ungrounded extraction instruction. Hosts must not rewrite this. */
 export const EXTRACT_PROMPT = `Extract the requested schema from the parsed document text below.
 Return only JSON that matches the schema.
+If a value is absent, omit an optional key or use null where allowed. Never invent a value.
 Copy each value exactly as it appears in the document — word for word, preserving wording, spelling, casing, and punctuation.
 Do not normalize dates, addresses, names, or phrasing into any canonical form.
 The schema's declared type and any format in a field description still win: integer and number fields are JSON numbers ("4 year(s)" becomes 4).`;
@@ -10,6 +11,7 @@ The schema's declared type and any format in a field description still win: inte
 /** Canonical field-grounded extraction instruction. Hosts must not rewrite this. */
 export const GROUNDED_EXTRACT_PROMPT = `Extract the requested schema from the source-tagged document below.
 Each <element id="…"> is a citeable source.
+If a value is absent, omit an optional key or use null where allowed. Never invent a value.
 Copy each value exactly as it appears in the document — word for word, preserving wording, spelling, casing, and punctuation.
 Do not normalize dates, addresses, names, or phrasing into any canonical form.
 The schema's declared type and any format in a field description still win: integer and number fields are JSON numbers ("4 year(s)" becomes 4).

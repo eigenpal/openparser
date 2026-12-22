@@ -225,6 +225,7 @@ HOSTED_OCR_MODEL_CATALOG_SUMMARY: dict[str, dict[str, Any]] = {
             "extract_source": True,
             "markdown": True,
             "regions": True,
+            "tables": True,
             "options": {
                 "image_block_ocr": True,
                 "chart_recognition": True,
@@ -248,6 +249,7 @@ HOSTED_OCR_MODEL_CATALOG_SUMMARY: dict[str, dict[str, Any]] = {
             "extract_source": True,
             "markdown": True,
             "regions": True,
+            "tables": True,
             "options": {
                 "image_block_ocr": True,
                 "chart_recognition": True,
@@ -271,6 +273,7 @@ HOSTED_OCR_MODEL_CATALOG_SUMMARY: dict[str, dict[str, Any]] = {
             "extract_source": True,
             "markdown": True,
             "regions": True,
+            "tables": True,
             "options": {
                 "table_format": True,
                 "extract_header": True,
@@ -296,6 +299,7 @@ HOSTED_OCR_MODEL_CATALOG_SUMMARY: dict[str, dict[str, Any]] = {
             "extract_source": True,
             "markdown": True,
             "regions": False,
+            "tables": True,
             "options": {
                 "table_format": True,
                 "extract_header": True,
@@ -320,6 +324,7 @@ HOSTED_OCR_MODEL_CATALOG_SUMMARY: dict[str, dict[str, Any]] = {
             "extract_source": True,
             "markdown": True,
             "regions": True,
+            "tables": True,
             "options": {
                 "high_resolution_ocr": True,
                 "formulas": True,
@@ -348,6 +353,7 @@ HOSTED_OCR_MODEL_CATALOG_SUMMARY: dict[str, dict[str, Any]] = {
             "extract_source": True,
             "markdown": False,
             "regions": True,
+            "tables": False,
             "options": {
                 "high_resolution_ocr": True,
                 "formulas": True,
@@ -375,6 +381,7 @@ HOSTED_OCR_MODEL_CATALOG_SUMMARY: dict[str, dict[str, Any]] = {
             "extract_source": True,
             "markdown": True,
             "regions": True,
+            "tables": False,
             "options": {
                 "native_pdf_parsing": True,
                 "image_quality_scores": True,
@@ -402,6 +409,7 @@ HOSTED_OCR_MODEL_CATALOG_SUMMARY: dict[str, dict[str, Any]] = {
             "extract_source": True,
             "markdown": False,
             "regions": True,
+            "tables": False,
             "options": {
                 "forms": True,
                 "signatures": True,
@@ -425,6 +433,7 @@ HOSTED_OCR_MODEL_CATALOG_SUMMARY: dict[str, dict[str, Any]] = {
             "extract_source": True,
             "markdown": True,
             "regions": True,
+            "tables": False,
             "options": {
                 "forms": True,
                 "signatures": True,
@@ -448,6 +457,7 @@ HOSTED_OCR_MODEL_CATALOG_SUMMARY: dict[str, dict[str, Any]] = {
             "extract_source": True,
             "markdown": True,
             "regions": True,
+            "tables": True,
             "options": {
                 "forms": True,
                 "signatures": True,

@@ -43,6 +43,17 @@ describe('mapGoogleDocumentAiToParsedDocument unit cases', () => {
         documentId: 'doc',
         response: {
           processor_type: 'OCR_PROCESSOR',
+          page_count: 2,
+          document: { pages: [{ pageNumber: 1 }] },
+        },
+      })
+    ).toThrow(GoogleDocumentAiAdapterError);
+
+    expect(() =>
+      mapGoogleDocumentAiToParsedDocument({
+        documentId: 'doc',
+        response: {
+          processor_type: 'OCR_PROCESSOR',
           page_count: 1,
           document: { text: 'hello' },
         },
@@ -270,6 +281,108 @@ describe('mapGoogleDocumentAiToParsedDocument unit cases', () => {
     if (table?.kind !== 'table') throw new Error('expected table');
     expect(table.row_count).toBe(1);
     expect(table.cells[0]).toMatchObject({ row_index: 0, row_span: 1 });
+    expect(() => ParsedDocumentSchema.parse(parsed)).not.toThrow();
+  });
+
+  test('layout parser keeps blocks nested in textBlock.blocks', () => {
+    // Google nests a section's blocks in LayoutTextBlock.blocks; a
+    // DocumentLayoutBlock has no blocks field of its own.
+    const parsed = mapGoogleDocumentAiToParsedDocument({
+      documentId: 'doc-layout-nested',
+      response: {
+        processor_type: 'LAYOUT_PARSER_PROCESSOR',
+        page_count: 1,
+        document: {
+          documentLayout: {
+            blocks: [
+              {
+                blockId: 'heading',
+                textBlock: {
+                  text: 'Terms',
+                  type: 'heading-1',
+                  blocks: [{ blockId: 'body', textBlock: { text: 'Net 30', type: 'paragraph' } }],
+                },
+              },
+              {
+                tableBlock: {
+                  bodyRows: [
+                    {
+                      cells: [
+                        {
+                          blocks: [
+                            {
+                              textBlock: {
+                                text: 'Line one',
+                                blocks: [{ textBlock: { text: 'Line two' } }],
+                              },
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      },
+    });
+
+    expect(parsed.text).toBe('Terms\nNet 30');
+    expect(
+      parsed.elements.find((element) => element.id === 'google-layout-0-child-0')
+    ).toMatchObject({ kind: 'text', text: 'Net 30' });
+    const table = parsed.elements.find((element) => element.kind === 'table');
+    if (table?.kind !== 'table') throw new Error('expected table');
+    expect(table.cells[0]?.text).toBe('Line one\nLine two');
+    expect(() => ParsedDocumentSchema.parse(parsed)).not.toThrow();
+  });
+
+  test('layout parser markdown keeps the paragraphs nested under a heading', () => {
+    // A heading's own text does not include its child blocks, so the children
+    // must render after it instead of being hidden as contained text.
+    const box = {
+      normalizedVertices: [
+        { x: 0.1, y: 0.1 },
+        { x: 0.9, y: 0.1 },
+        { x: 0.9, y: 0.2 },
+        { x: 0.1, y: 0.2 },
+      ],
+    };
+    const on = (block: Record<string, unknown>) => ({
+      ...block,
+      pageSpan: { pageStart: 1, pageEnd: 1 },
+      boundingBox: box,
+    });
+    const parsed = mapGoogleDocumentAiToParsedDocument({
+      documentId: 'doc-layout-nested-markdown',
+      response: {
+        processor_type: 'LAYOUT_PARSER_PROCESSOR',
+        page_count: 1,
+        document: {
+          pages: [{ pageNumber: 1, dimension: { width: 100, height: 100 } }],
+          documentLayout: {
+            blocks: [
+              on({
+                textBlock: {
+                  text: 'Terms',
+                  type: 'heading-1',
+                  blocks: [on({ textBlock: { text: 'Net 30', type: 'paragraph' } })],
+                },
+              }),
+              // No own text: the parent's text is its children's, so they stay contained.
+              on({ textBlock: { blocks: [on({ textBlock: { text: 'Due on receipt' } })] } }),
+            ],
+          },
+        },
+      },
+    });
+
+    expect(parsed.markdown).toBe('Terms\n\nNet 30\n\nDue on receipt');
+    expect(parsed.relations).toEqual([
+      { type: 'contains', from_id: 'google-layout-1', to_id: 'google-layout-1-child-0' },
+    ]);
     expect(() => ParsedDocumentSchema.parse(parsed)).not.toThrow();
   });
 

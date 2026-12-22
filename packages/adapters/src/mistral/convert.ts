@@ -9,7 +9,7 @@ import type {
   TextRole,
 } from '@openparser/schema';
 import { parseCanonicalWithCapabilities } from '../shared/parse-canonical';
-import { renderCanonicalMarkdown } from '../shared/render';
+import { createCanonicalMarkdownPageRenderer } from '../shared/render';
 import { tableCellsFromHtml } from '../shared/table';
 import { MistralAdapterError } from './errors';
 import { MISTRAL_OCR_OUTPUT_CAPABILITIES, type MistralOcrParsedDocument } from './output';
@@ -130,7 +130,7 @@ export function mapMistralOcrResponseToParsedDocument(
     const pageElementIds: string[] = [];
     const tables = readTableEntries(page.tables);
     const claimedTableIds = new Set<string>();
-    const tableElementByNativeId = new Map<string, string>();
+    const tableElementByNativeId = new Map<string, DocumentElement>();
     // Fallback synthetic block uses non-table plain text so materializing native
     // tables does not duplicate table body into a full-page text element.
     // Native markdown (with tables expanded) still backs ParsedDocument.markdown
@@ -233,7 +233,7 @@ export function mapMistralOcrResponseToParsedDocument(
       }
       elements.push(element);
       pageElementIds.push(id);
-      if (table) tableElementByNativeId.set(table.id, id);
+      if (table) tableElementByNativeId.set(table.id, element);
     }
 
     materializeUnclaimedTables(
@@ -286,6 +286,8 @@ export function mapMistralOcrResponseToParsedDocument(
     });
   }
 
+  // Index the graph once; each typed page then renders in time proportional to the page.
+  const renderTypedPage = createCanonicalMarkdownPageRenderer({ elements, relations, assets });
   return parseCanonicalWithCapabilities(
     {
       output_format: 'openparser@1',
@@ -299,9 +301,7 @@ export function mapMistralOcrResponseToParsedDocument(
       text,
       markdown: pages
         .map((page, index) =>
-          pageHasTypedBlocks[index]
-            ? renderCanonicalMarkdown({ pages: [page], elements, relations, assets })
-            : pageNativeMarkdown[index]!
+          pageHasTypedBlocks[index] ? renderTypedPage(page) : pageNativeMarkdown[index]!
         )
         .join('\n\n'),
       pages,
@@ -440,7 +440,7 @@ function addTableWordConfidenceElements(
   pageElementIds: string[],
   elements: DocumentElement[],
   relations: DocumentRelation[],
-  tableElementByNativeId: Map<string, string>
+  tableElementByNativeId: Map<string, DocumentElement>
 ): void {
   if (!Array.isArray(page.tables)) return;
   for (let tableIndex = 0; tableIndex < page.tables.length; tableIndex++) {
@@ -454,11 +454,10 @@ function addTableWordConfidenceElements(
         : undefined;
     if (!Array.isArray(scores)) continue;
     const tableNativeId = readString(table.id);
-    const parentId =
+    // The page's own table element, kept when it was created: no scan of the document.
+    const parent =
       tableNativeId === undefined ? undefined : tableElementByNativeId.get(tableNativeId);
-    const parent = parentId
-      ? elements.find((element) => element.id === parentId && element.kind === 'table')
-      : undefined;
+    const parentId = parent?.id;
     const orderedCells =
       parent?.kind === 'table'
         ? [...parent.cells].sort(
@@ -696,7 +695,7 @@ function materializeUnclaimedTables(
   pageNumber: number,
   pageElementIds: string[],
   elements: DocumentElement[],
-  tableElementByNativeId: Map<string, string>
+  tableElementByNativeId: Map<string, DocumentElement>
 ): void {
   for (let tableIndex = 0; tableIndex < tables.length; tableIndex++) {
     const table = tables[tableIndex]!;
@@ -707,7 +706,7 @@ function materializeUnclaimedTables(
     const { cells, rowCount, columnCount } = content.trimStart().startsWith('<')
       ? tableCellsFromHtml(content, id)
       : parseMarkdownTable(content, id);
-    elements.push({
+    const element: DocumentElement = {
       id,
       kind: 'table',
       row_count: rowCount,
@@ -719,9 +718,10 @@ function materializeUnclaimedTables(
         native_id: table.id,
         native_type: 'table',
       },
-    });
+    };
+    elements.push(element);
     pageElementIds.push(id);
-    tableElementByNativeId.set(table.id, id);
+    tableElementByNativeId.set(table.id, element);
   }
 }
 

@@ -68,6 +68,10 @@ uploaded = client.files.upload(Path("document.pdf"))
 parsed = client.parse.sync({"ocr_model": "paddleocr-vl-1.6", "file_id": uploaded.id})
 ```
 
+`parse.sync()` and `extract.sync()` time out after 420 s by default (the hosted
+300 s wait plus time for admission), so the client is still listening when the
+job reference arrives. A `timeout_seconds` you pass applies to them too.
+
 The SDK adds an `Idempotency-Key` header to every parse and extract request. Pass
 `idempotency_key=` when you need to control retries.
 

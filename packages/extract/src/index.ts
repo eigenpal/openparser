@@ -76,7 +76,11 @@ export {
   type ProviderSchemaFit,
   type StructuredOutputSchemaLimits,
 } from './provider-schema-limits';
-export { StrictExtractionSchemaError, normalizeStrictExtractionSchema } from './strict-schema';
+export {
+  StrictExtractionSchemaError,
+  normalizeExtractionSchema,
+  normalizeStrictExtractionSchema,
+} from './strict-schema';
 
 export {
   alignFieldToSourceTexts,

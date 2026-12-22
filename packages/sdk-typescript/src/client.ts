@@ -33,7 +33,18 @@ export interface OpenParserOptions {
    * Defaults to `OPENPARSER_BASE_URL` if set, otherwise `https://api.openparser.dev`.
    */
   baseUrl?: string;
-  /** Per-request timeout in milliseconds. Defaults to 300_000 (sync parse wait limit). */
+  /**
+   * Per-request timeout in milliseconds, counted from the start of the request
+   * (upload included). `0` disables it.
+   *
+   * Defaults to 300_000, except for `parse.sync()` and `extract.sync()`, which
+   * default to 420_000. The API holds those requests for its sync wait limit
+   * (300 s on the hosted API), counted after it has received and admitted the
+   * upload, then answers with the result or, if processing is still running, a
+   * `202` job reference to poll with `jobs.waitFor()`. The extra 120 s for upload
+   * and admission keep the client listening until that `202` arrives. A value
+   * you set applies to every request, sync ones included.
+   */
   timeoutMs?: number;
   /**
    * How many times to retry ambiguous failures (5xx, 429, transport errors).
@@ -51,6 +62,10 @@ export interface OpenParserOptions {
 
 const DEFAULT_BASE_URL = 'https://api.openparser.dev';
 const DEFAULT_TIMEOUT_MS = 300_000;
+/** Hosted sync wait (300 s) plus 120 s for upload and admission before the wait starts. */
+const DEFAULT_SYNC_TIMEOUT_MS = 420_000;
+/** Requests the API holds open for its sync wait limit before answering 200 or 202. */
+const HELD_SYNC_PATHS: ReadonlySet<string> = new Set(['/parse', '/extract']);
 const DEFAULT_MAX_RETRIES = 3;
 
 export interface OperationResult<T> {
@@ -85,6 +100,7 @@ export class OpenParserClient {
   private readonly client: Client;
   private readonly maxRetries: number;
   private readonly timeoutMs: number;
+  private readonly syncTimeoutMs: number;
 
   constructor(options: OpenParserOptions = {}) {
     const apiKey = options.apiKey ?? readEnv('OPENPARSER_API_KEY');
@@ -97,6 +113,7 @@ export class OpenParserClient {
 
     this.maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.syncTimeoutMs = options.timeoutMs ?? DEFAULT_SYNC_TIMEOUT_MS;
 
     const baseUrl = options.baseUrl ?? readEnv('OPENPARSER_BASE_URL') ?? DEFAULT_BASE_URL;
     const config: Config = createConfig({
@@ -170,11 +187,13 @@ export class OpenParserClient {
   }
 
   private installTimeoutInterceptor(): void {
-    const timeoutMs = this.timeoutMs;
-    if (timeoutMs <= 0) return;
+    const { timeoutMs, syncTimeoutMs } = this;
+    if (timeoutMs <= 0 && syncTimeoutMs <= 0) return;
 
-    this.client.interceptors.request.use(async (req) => {
-      return withRequestTimeout(req, timeoutMs).request;
+    this.client.interceptors.request.use(async (req, opts) => {
+      const held = req.method === 'POST' && HELD_SYNC_PATHS.has(opts.url);
+      const ms = held ? syncTimeoutMs : timeoutMs;
+      return ms > 0 ? withRequestTimeout(req, ms).request : req;
     });
     this.client.interceptors.response.use(async (response, request) => {
       disposeRequestTimeout(request);

@@ -207,15 +207,7 @@ export type ExtractionPipeline = {
   llm_model: LlmModel;
   llm_options: {
     reasoning_effort:
-      | 'auto'
-      | 'none'
-      | 'minimal'
-      | 'low'
-      | 'medium'
-      | 'high'
-      | 'xhigh'
-      | 'max'
-      | null;
+      'auto' | 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null;
   };
   /**
    * Persisted extraction schema with at least one root property. Normalized for strict
@@ -845,8 +837,8 @@ export type ExtractionAttempt = {
 
 /**
  * Aggregated customer retail OpenRouter usage for transparency. `cost_usd` is the
- * customer charge, not raw provider list cost. Distinct from the customer
- * USD $0.001/page (0.1 credits/page) OCR charge recorded by Eigenpal billing.
+ * customer charge, not raw provider list cost. Distinct from the OCR page charge
+ * (the OCR model's retail price per page) recorded by EigenPal billing.
  *
  */
 export type ExtractionUsageTotals = {
@@ -1310,7 +1302,10 @@ export type BatchChildSummary = {
   output_format: OcrOutputFormat;
   error?: JobFailure;
   /**
-   * Terminal child result when `status` is `succeeded`.
+   * Optional result for a succeeded child. A page can include up to 16 MiB of stored
+   * results. If omitted, use this child's `job_id` with `GET /jobs/{id}` for extraction
+   * or `GET /jobs/{id}/result` for parsing.
+   *
    */
   result?: ParsedDocument | RawParseResult | ExtractionTerminalResult;
 };
@@ -1498,6 +1493,13 @@ export type OcrModelCatalogEntry = {
     extract_source: boolean;
     markdown: boolean;
     regions: boolean;
+    /**
+     * True when parse output can contain structured `table` elements (rows,
+     * columns and cells); false when this model never returns them. Hosts that predate this
+     * field omit it, so treat a missing value as unknown, not as false.
+     *
+     */
+    tables?: boolean;
     options: {
       [key: string]: boolean;
     };

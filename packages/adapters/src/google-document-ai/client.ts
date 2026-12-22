@@ -25,8 +25,33 @@ export const GOOGLE_DOCAI_RASTER_OCR_TIMEOUT_MS = 600_000;
  * 16 MiB without symbol output and 64 MiB with symbol output enabled.
  */
 export const GOOGLE_DOCAI_MAX_RESPONSE_BYTES = 128 * 1024 * 1024;
-/** Synchronous Enterprise OCR ProcessDocument PDF page cap (Google Document AI). */
+/*
+ * Online (synchronous) ProcessDocument limits for Enterprise Document OCR, from
+ * https://docs.cloud.google.com/document-ai/limits (checked 2026-12-20; page last
+ * updated 2026-12-10). They apply to the request this client sends: the source
+ * bytes as `rawDocument`, all pages from page 1 (this client never selects pages).
+ */
+/** Online PDF page cap when the response includes page images (Google's default). */
 export const GOOGLE_DOCAI_SYNC_MAX_PDF_PAGES = 15;
+/**
+ * Online PDF page cap when the request sets `imagelessMode: true`. Google applies it
+ * only to pages processed contiguously from page 1, which is what this client sends.
+ */
+export const GOOGLE_DOCAI_SYNC_IMAGELESS_MAX_PDF_PAGES = 30;
+/**
+ * Online file-size cap for every file type. Google states "40 MB" without a unit
+ * definition; this is the stricter decimal reading (40,000,000 bytes, not 40 MiB).
+ */
+export const GOOGLE_DOCAI_SYNC_MAX_FILE_BYTES = 40_000_000;
+/** Image resolution cap per page (does not apply to PDFs). */
+export const GOOGLE_DOCAI_MAX_IMAGE_PIXELS = 40_000_000;
+
+/** The online PDF page cap for a request with these settings. */
+export function googleDocumentAiSyncMaxPdfPages(request: { imagelessMode?: boolean }): number {
+  return request.imagelessMode === true
+    ? GOOGLE_DOCAI_SYNC_IMAGELESS_MAX_PDF_PAGES
+    : GOOGLE_DOCAI_SYNC_MAX_PDF_PAGES;
+}
 export const GOOGLE_DOCAI_MAX_ERROR_CHARS = 500;
 export const GOOGLE_DOCAI_CLOUD_PLATFORM_SCOPE = 'https://www.googleapis.com/auth/cloud-platform';
 
@@ -77,7 +102,10 @@ export class GoogleDocumentAiError extends Error {
   readonly retryable: boolean;
   readonly dispatchAmbiguous: boolean;
   readonly httpStatus?: number;
+  /** Document AI's ErrorInfo `reason` when it sent one, else the status (`INVALID_ARGUMENT`). */
   readonly providerCode?: string;
+  /** Google found no page it can read in the document, so a retry cannot help. */
+  readonly inputRejected: boolean;
 
   constructor(
     message: string,
@@ -86,6 +114,7 @@ export class GoogleDocumentAiError extends Error {
       httpStatus?: number;
       providerCode?: string;
       dispatchAmbiguous?: boolean;
+      inputRejected?: boolean;
       cause?: unknown;
     }
   ) {
@@ -95,6 +124,7 @@ export class GoogleDocumentAiError extends Error {
     this.dispatchAmbiguous = options?.dispatchAmbiguous ?? false;
     this.httpStatus = options?.httpStatus;
     this.providerCode = options?.providerCode;
+    this.inputRejected = options?.inputRejected ?? false;
   }
 }
 
@@ -262,6 +292,14 @@ export function createGoogleDocumentAiClient(
           dispatchAmbiguous: true,
         });
       }
+      // ProcessDocument requests the whole file. A subset might be valid for
+      // standalone conversion, but never for this client.
+      if (pages.some((page, i) => page?.pageNumber !== undefined && page.pageNumber !== i + 1)) {
+        throw new GoogleDocumentAiError('Google Document AI returned inconsistent page numbers', {
+          dispatchAmbiguous: true,
+          providerCode: 'page_mismatch',
+        });
+      }
 
       const nativeResult: Record<string, unknown> = {
         processor_version_id: processorVersionId,
@@ -337,7 +375,8 @@ async function classifyGoogleHttpError(
 ): Promise<GoogleDocumentAiError> {
   const { text } = await readBoundedResponseText(response, Math.min(8_192, maxResponseBytes));
   const sanitized = sanitizeProviderMessage(text);
-  const providerCode = readGoogleErrorStatus(text) ?? `http_${response.status}`;
+  const reason = readDocumentAiErrorReason(text);
+  const providerCode = reason ?? readGoogleErrorStatus(text) ?? `http_${response.status}`;
   return new GoogleDocumentAiError(
     sanitized
       ? `Google Document AI HTTP ${response.status}: ${sanitized}`
@@ -347,8 +386,51 @@ async function classifyGoogleHttpError(
       providerCode,
       retryable: isRetryableHttpStatus(response.status),
       dispatchAmbiguous: response.status !== 429 && isRetryableHttpStatus(response.status),
+      inputRejected:
+        response.status === 400 &&
+        reason !== undefined &&
+        GOOGLE_INPUT_REJECTION_REASONS.has(reason),
     }
   );
+}
+
+/** Domain of Document AI's own ErrorInfo; with `reason` it names one error (AIP-193). */
+const DOCUMENT_AI_ERROR_DOMAIN = 'documentai.googleapis.com';
+
+/**
+ * Document AI ErrorInfo reasons that prove the document itself is unusable, from
+ * https://docs.cloud.google.com/document-ai/docs/error-messages: NO_PAGES, no
+ * page Google can read. Every other refusal stays a provider error: a bare
+ * INVALID_ARGUMENT or BadRequest field violation, UNSUPPORTED_MIME_TYPE (we send
+ * only supported types), and the limit reasons (PAGE_LIMIT_EXCEEDED, its
+ * imageless variant, DOCUMENT_SIZE_LIMIT_EXCEEDED): hosted admission already
+ * enforces Google's documented limits, so on an admitted document they mean our
+ * count or limit disagrees with Google's, not that the caller sent a bad file.
+ */
+const GOOGLE_INPUT_REJECTION_REASONS: ReadonlySet<string> = new Set(['NO_PAGES']);
+
+/** The `reason` of a Document AI ErrorInfo detail, restricted to identifier characters. */
+function readDocumentAiErrorReason(text: string | null): string | undefined {
+  if (!text) return undefined;
+  try {
+    const details = (JSON.parse(text) as { error?: { details?: unknown } }).error?.details;
+    if (!Array.isArray(details)) return undefined;
+    for (const detail of details) {
+      if (!detail || typeof detail !== 'object') continue;
+      const info = detail as Record<string, unknown>;
+      if (
+        info['@type'] === 'type.googleapis.com/google.rpc.ErrorInfo' &&
+        info.domain === DOCUMENT_AI_ERROR_DOMAIN &&
+        typeof info.reason === 'string' &&
+        /^[A-Z][A-Z0-9_]{0,62}$/.test(info.reason)
+      ) {
+        return info.reason;
+      }
+    }
+  } catch {
+    // ignore non-JSON error bodies
+  }
+  return undefined;
 }
 
 function readGoogleErrorStatus(text: string | null): string | undefined {

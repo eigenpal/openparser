@@ -372,3 +372,126 @@ def test_unprotected_suggest_schema_does_not_retry_on_503(
 
     assert route.call_count == 1
     mock_sleep.assert_not_called()  # type: ignore[attr-defined]
+
+
+# The hosted API holds POST /parse and POST /extract for its sync wait limit
+# (300 s by default), counted from after it has received and admitted the
+# upload, then answers 202 with the job. httpx's read timer starts once the
+# upload is sent, so the client's read deadline has to outlast admission + wait.
+SERVER_SYNC_WAIT_SECONDS = 300.0
+ADMISSION_SECONDS = 5.0
+HELD_ACCEPTED = {
+    "id": "opj_held",
+    "operation": "parse",
+    "status": "running",
+    "output_format": "openparser@1",
+    "created_at": "2026-12-20T00:00:00.000Z",
+    "updated_at": "2026-12-20T00:00:00.000Z",
+}
+
+
+def _held_server(calls: list[httpx.Request], hold_seconds: float):
+    """Answer 202 after `hold_seconds`, or time out first if the client's read deadline is shorter."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        read_deadline = request.extensions["timeout"]["read"]
+        if read_deadline is not None and read_deadline < hold_seconds:
+            raise httpx.ReadTimeout("timed out", request=request)
+        return httpx.Response(202, json=HELD_ACCEPTED)
+
+    return respond
+
+
+@respx.mock
+@patch("openparser.client.time.sleep")
+@pytest.mark.parametrize("operation", ["parse", "extract"])
+def test_default_sync_deadline_receives_the_202_job_when_the_server_wait_expires(
+    _sleep: object, operation: str
+) -> None:
+    calls: list[httpx.Request] = []
+    respx.post(f"https://api.openparser.dev/{operation}").mock(
+        side_effect=_held_server(calls, ADMISSION_SECONDS + SERVER_SYNC_WAIT_SECONDS)
+    )
+    client = OpenParserClient(
+        api_key="op_test_key", base_url="https://api.openparser.dev"
+    )
+
+    resource = client.parse if operation == "parse" else client.extract
+    result = resource.sync(
+        {"ocr_model": "paddleocr-vl-1.6"},
+        file={"content": b"%PDF-1.7", "filename": "a.pdf"},
+    )
+
+    assert result["id"] == "opj_held"
+    assert len(calls) == 1, "the held request must not time out and re-upload the file"
+
+
+@respx.mock
+def test_requests_the_server_does_not_hold_keep_the_300s_default() -> None:
+    seen: list[httpx.Request] = []
+    respx.get("https://api.openparser.dev/models/ocr").mock(
+        side_effect=lambda request: (
+            seen.append(request) or httpx.Response(200, json={"data": []})
+        )
+    )
+    respx.post("https://api.openparser.dev/parse/async").mock(
+        side_effect=lambda request: (
+            seen.append(request) or httpx.Response(202, json=HELD_ACCEPTED)
+        )
+    )
+    client = OpenParserClient(
+        api_key="op_test_key", base_url="https://api.openparser.dev"
+    )
+
+    client.models.list_ocr()
+    client.parse.async_(
+        {"ocr_model": "paddleocr-vl-1.6"},
+        file={"content": b"%PDF-1.7", "filename": "a.pdf"},
+    )
+
+    assert [r.extensions["timeout"]["read"] for r in seen] == [300.0, 300.0]
+
+
+@respx.mock
+def test_explicit_timeout_seconds_still_bounds_sync_requests() -> None:
+    seen: list[httpx.Request] = []
+    respx.post("https://api.openparser.dev/parse").mock(
+        side_effect=lambda request: (
+            seen.append(request) or httpx.Response(202, json=HELD_ACCEPTED)
+        )
+    )
+    client = OpenParserClient(
+        api_key="op_test_key",
+        base_url="https://api.openparser.dev",
+        timeout_seconds=30.0,
+    )
+
+    client.parse.sync(
+        {"ocr_model": "paddleocr-vl-1.6"},
+        file={"content": b"%PDF-1.7", "filename": "a.pdf"},
+    )
+
+    assert seen[0].extensions["timeout"]["read"] == 30.0
+
+
+@respx.mock
+def test_timeout_seconds_none_still_disables_the_sync_deadline() -> None:
+    seen: list[httpx.Request] = []
+    respx.post("https://api.openparser.dev/extract").mock(
+        side_effect=lambda request: (
+            seen.append(request) or httpx.Response(202, json=HELD_ACCEPTED)
+        )
+    )
+    client = OpenParserClient(
+        api_key="op_test_key",
+        base_url="https://api.openparser.dev",
+        timeout_seconds=None,  # type: ignore[arg-type]
+    )
+
+    client.extract.sync(
+        {"ocr_model": "paddleocr-vl-1.6"},
+        file={"content": b"%PDF-1.7", "filename": "a.pdf"},
+    )
+
+    assert seen[0].extensions["timeout"]["read"] is None

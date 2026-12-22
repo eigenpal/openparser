@@ -44,3 +44,24 @@ export class AzureDiError extends Error {
     this.inputRejected = provider.inputRejected ?? false;
   }
 }
+
+/**
+ * An `ocr_options` value Azure cannot run, found before any request is sent.
+ * `option` names the key. `reason` is fixed text that quotes the caller's value
+ * only when it is a digits-only page range, so API admission can return it
+ * verbatim. `documentPageCount` is set when the verdict depends on the document
+ * (a page range past its last page). Keeps the base `name`, so checks that
+ * match provider errors by name still see an Azure error.
+ */
+export class AzureDiOptionError extends AzureDiError {
+  readonly option: string;
+  readonly reason: string;
+  readonly documentPageCount?: number;
+
+  constructor(option: string, reason: string, documentPageCount?: number) {
+    super(`Azure Document Intelligence ocr_options.${option}: ${reason}`, false);
+    this.option = option;
+    this.reason = reason;
+    this.documentPageCount = documentPageCount;
+  }
+}

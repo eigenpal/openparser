@@ -48,8 +48,8 @@ class ExtractionTerminalResult:
             reasoning_effort (ExtractionTerminalResultReasoningEffortType0 | None | Unset):
             usage (ExtractionUsageTotals | Unset): Aggregated customer retail OpenRouter usage for transparency. `cost_usd`
                 is the
-                customer charge, not raw provider list cost. Distinct from the customer
-                USD $0.001/page (0.1 credits/page) OCR charge recorded by Eigenpal billing.
+                customer charge, not raw provider list cost. Distinct from the OCR page charge
+                (the OCR model's retail price per page) recorded by EigenPal billing.
             grounding (ExtractionGroundingResult | Unset): Optional terminal grounding envelope present only when
                 `grounding: field` succeeded.
             lineage (LineageDocument | Unset): A complete, acyclic `lineage@1` data-derivation graph grounded in W3C PROV

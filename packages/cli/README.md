@@ -49,6 +49,10 @@ bun run --cwd packages/cli generate
 - **stdout** carries data payloads (JSON results, file bytes, human tables).
 - **stderr** carries status lines (`✓`, `✗`, hints). Use `--json` when scripting.
 - `--quiet` / `-q` silences non-error status output on stderr.
+- `parse sync` and `extract sync` print a result only when the job succeeded. If
+  the API's sync wait ends first, they poll the same job for up to 5 more
+  minutes; a failed, `indeterminate` or still-running job (or Ctrl-C) exits
+  with status `1` and names the job to check with `openparser jobs get <id>`.
 
 ## Examples
 

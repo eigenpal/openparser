@@ -42,7 +42,7 @@ const parsed = await client.parse.sync(
 ## Parse
 
 ```ts
-// Synchronous: waits up to the server sync limit (default 300s).
+// Synchronous: the server waits up to its sync limit (300 s hosted).
 const result = await client.parse.sync({ ocr_model: 'paddleocr-vl-1.6' }, file);
 
 // Async: returns a durable job reference immediately.
@@ -56,6 +56,10 @@ If synchronous processing exceeds the server wait limit, `parse.sync()` returns
 a `JobAccepted` reference. Use `'status' in result` to distinguish it from the
 terminal parse result, then wait with `client.jobs.waitFor(result.id)` (polls
 `jobs.get` every 2 s for up to 300 s; pass `timeoutMs` / `pollIntervalMs` to change).
+
+`parse.sync()` and `extract.sync()` time out after 420 s by default (the hosted
+300 s wait plus time for upload and admission), so the client is still listening
+when the `202` arrives. A `timeoutMs` you set applies to them too.
 
 The SDK adds an idempotency key to every parse and extract request. Pass
 `idempotencyKey` when you need to control retries.
@@ -148,12 +152,12 @@ const pipeline = await client.pipelines.create({
 
 ## Configuration
 
-| Option       | Env fallback          | Default                      |
-| ------------ | --------------------- | ---------------------------- |
-| `apiKey`     | `OPENPARSER_API_KEY`  | required                     |
-| `baseUrl`    | `OPENPARSER_BASE_URL` | `https://api.openparser.dev` |
-| `timeoutMs`  |                       | `300000`                     |
-| `maxRetries` |                       | `3`                          |
+| Option       | Env fallback          | Default                                        |
+| ------------ | --------------------- | ---------------------------------------------- |
+| `apiKey`     | `OPENPARSER_API_KEY`  | required                                       |
+| `baseUrl`    | `OPENPARSER_BASE_URL` | `https://api.openparser.dev`                   |
+| `timeoutMs`  |                       | `300000` (`420000` for sync parse and extract) |
+| `maxRetries` |                       | `3`                                            |
 
 ## Errors
 

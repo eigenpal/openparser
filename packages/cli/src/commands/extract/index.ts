@@ -3,6 +3,7 @@ import { DEFAULT_HOSTED_LLM_MODEL_ID } from '@openparser/sdk/hosted-models';
 import { createSdkClient } from '../../lib/client';
 import { requireApiKey, resolveConfig } from '../../lib/config';
 import { readFileBlob, readJsonFile } from '../../lib/fs-helpers';
+import { resolveSyncResult } from '../../lib/sync-job';
 import { success, writeJson } from '../../lib/ui';
 
 type ExtractBatchRequest = Parameters<OpenParserClient['extract']['batch']>[0]['body']['request'];
@@ -99,9 +100,10 @@ export async function extractSync(filePath: string | undefined, opts: ExtractOpt
   const client = createSdkClient(config);
   const request = buildExtractRequest(opts);
   const file = filePath ? readFileBlob(filePath) : undefined;
-  const result = await client.extract.sync(request, file, {
+  const response = await client.extract.sync(request, file, {
     idempotencyKey: opts.idempotencyKey,
   });
+  const result = await resolveSyncResult(client, response);
 
   writeJson(result);
   if (!opts.json) success('Extraction completed.');

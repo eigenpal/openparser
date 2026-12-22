@@ -25,21 +25,36 @@ import { simplifyLatex, simplifyTableHtml } from './simplify-latex';
 
 export type PageDims = { number: number; width: number; height: number };
 
+// PaddleX 3.6 and 3.8 retain these native labels in parsing_res_list. A title
+// identifies a caption, but provides no reliable link to a particular figure.
 const TEXT_ROLE_BY_LABEL: Record<string, TextRole> = {
   text: 'paragraph',
   paragraph: 'paragraph',
+  abstract: 'paragraph',
+  aside_text: 'paragraph',
+  content: 'paragraph',
+  reference: 'paragraph',
+  reference_content: 'paragraph',
+  vertical_text: 'paragraph',
   doc_title: 'document_title',
   title: 'heading',
   paragraph_title: 'heading',
   heading: 'heading',
+  figure_title: 'caption',
+  table_title: 'caption',
+  chart_title: 'caption',
+  header: 'page_header',
+  footer: 'page_footer',
   number: 'page_number',
   footnote: 'footnote',
-  content: 'paragraph',
+  vision_footnote: 'footnote',
 };
 
 export type MapLayoutResultsInput = {
   documentId: string;
   pages: PageDims[];
+  /** Unit of `pages` when HPS supplies no raster dimensions. Defaults to pixels. */
+  fallbackUnit?: 'pixel' | 'point';
   layoutResults: Record<string, unknown>[];
   /** Optional HPS `result.dataInfo.pages` raster dims (fallback when prunedResult omits width/height). */
   dataInfoPages?: Array<PageDims | undefined>;
@@ -94,7 +109,8 @@ export function mapLayoutResultsToParsedDocument(
     const dimensions = resolveCoordinateDims(
       prunedRecord,
       pageFallback,
-      input.dataInfoPages?.[pageIndex]
+      input.dataInfoPages?.[pageIndex],
+      input.fallbackUnit
     );
     const layoutDetBoxes = readLayoutDetBoxes(prunedRecord);
     const pageElementIds: string[] = [];
@@ -135,6 +151,7 @@ export function mapLayoutResultsToParsedDocument(
         source,
       };
 
+      const marginImage = normalizedLabel === 'header_image' || normalizedLabel === 'footer_image';
       let element: DocumentElement;
       if (normalizedLabel === 'table' || normalizedLabel === 'chart') {
         const html = rawContent.startsWith('<') ? simplifyTableHtml(rawContent) : undefined;
@@ -205,6 +222,7 @@ export function mapLayoutResultsToParsedDocument(
       } else if (
         normalizedLabel === 'figure' ||
         normalizedLabel === 'image' ||
+        marginImage ||
         normalizedLabel === 'seal'
       ) {
         const resolvedUri = resolveFigureBlockUri({
@@ -241,16 +259,27 @@ export function mapLayoutResultsToParsedDocument(
               page_number: dimensions.number,
             });
           }
+          const altText = rawContent && !resolvedUri ? simplifyLatex(rawContent) : undefined;
           element = {
             ...common,
             kind: 'figure',
             caption_spans: [],
             ...(assetId === undefined ? {} : { asset_id: assetId }),
-            ...(rawContent && !resolvedUri ? { alt_text: simplifyLatex(rawContent) } : {}),
+            ...(altText === undefined ? {} : { alt_text: altText }),
           };
+          // An OCRed header or footer image previously contributed to the
+          // transcript as text. Retain that text at the same reading position.
+          if (marginImage && altText) plainTextParts.push(altText);
         }
-      } else if (normalizedLabel === 'formula') {
-        const value = simplifyLatex(rawContent);
+      } else if (
+        normalizedLabel === 'formula' ||
+        normalizedLabel === 'display_formula' ||
+        normalizedLabel === 'inline_formula'
+      ) {
+        // HPS can include its own $ or $$ wrappers. The renderer supplies
+        // delimiters, while the plain text keeps the original notation.
+        const text = simplifyLatex(rawContent);
+        const value = rawContent.match(/^(\${1,2})([^$]+)\1$/)?.[2]?.trim() ?? text;
         element = {
           ...common,
           kind: 'formula',
@@ -258,18 +287,13 @@ export function mapLayoutResultsToParsedDocument(
           format: 'latex',
           spans: [],
         };
-        if (value) plainTextParts.push(value);
+        if (text) plainTextParts.push(text);
       } else {
         const text = simplifyLatex(rawContent);
         element = {
           ...common,
           kind: 'text',
-          role:
-            normalizedLabel === 'header'
-              ? 'page_header'
-              : normalizedLabel === 'footer'
-                ? 'page_footer'
-                : (TEXT_ROLE_BY_LABEL[normalizedLabel] ?? 'other'),
+          role: TEXT_ROLE_BY_LABEL[normalizedLabel] ?? 'other',
           text,
           spans: [],
           languages: [],
@@ -286,7 +310,7 @@ export function mapLayoutResultsToParsedDocument(
       source_page_number: pageFallback.number,
       width: dimensions.width,
       height: dimensions.height,
-      unit: 'pixel',
+      unit: dimensions.unit,
       rotation_degrees: 0,
       languages: [],
       element_ids: pageElementIds,
@@ -395,21 +419,22 @@ function readPositiveInt(value: unknown): number | undefined {
 function resolveCoordinateDims(
   pruned: Record<string, unknown>,
   fallback: PageDims,
-  dataInfoPage?: PageDims
-): PageDims {
+  dataInfoPage?: PageDims,
+  fallbackUnit: 'pixel' | 'point' = 'pixel'
+): PageDims & { unit: 'pixel' | 'point' } {
   const prunedWidth = readPositiveInt(pruned.width);
   const prunedHeight = readPositiveInt(pruned.height);
   if (prunedWidth !== undefined && prunedHeight !== undefined) {
-    return { number: fallback.number, width: prunedWidth, height: prunedHeight };
+    return { number: fallback.number, width: prunedWidth, height: prunedHeight, unit: 'pixel' };
   }
   if (dataInfoPage) {
     const infoWidth = readPositiveInt(dataInfoPage.width);
     const infoHeight = readPositiveInt(dataInfoPage.height);
     if (infoWidth !== undefined && infoHeight !== undefined) {
-      return { number: fallback.number, width: infoWidth, height: infoHeight };
+      return { number: fallback.number, width: infoWidth, height: infoHeight, unit: 'pixel' };
     }
   }
-  return fallback;
+  return { ...fallback, unit: fallbackUnit };
 }
 
 /** Extract optional raster page dims from HPS `result.dataInfo.pages`. */

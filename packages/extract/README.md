@@ -51,6 +51,13 @@ validation, envelope unwrap, and citation assembly. The host injects one
 structured-output attempt via `complete` and may pass fencing hooks
 (`beforeDispatch` / `afterAttempt` / `requireLease`).
 
+Pass the caller's schema to `runGroundedExtraction`. A property omitted
+from `required` can be absent from the output. Strict models may return
+`null` to signal absence. The loop removes that placeholder before validation
+and citation assembly, while preserving nulls the schema explicitly permits.
+Use `normalizeExtractionSchema` to close object shapes for storage and
+`normalizeStrictExtractionSchema` only to prepare a strict model request.
+
 Helpers remain available for hosts that need a step without the loop:
 `normalizeStrictExtractionSchema`, `transformSchemaForGrounding`,
 `renderGroundedDocument`, `unwrapGroundedOutput`, `buildGroundingResult`.

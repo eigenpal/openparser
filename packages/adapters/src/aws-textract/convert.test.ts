@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { perPageGraphReadGrowth } from '../test-fixtures/graph-reads';
 import {
   AwsTextractAdapterError,
   mapAwsTextractToParsedDocument,
@@ -13,6 +14,49 @@ const FIXTURES_DIR = join(dirname(fileURLToPath(import.meta.url)), '../../fixtur
 
 function loadJson<T>(path: string): T {
   return JSON.parse(readFileSync(path, 'utf8')) as T;
+}
+
+/** Ten lines of four words per page, all under one layout text block. */
+function syntheticTextractInput(pageCount: number): MapAwsTextractInput {
+  const blocks: Record<string, unknown>[] = [];
+  const geometry = (top: number) => ({
+    BoundingBox: { Left: 0.1, Top: top, Width: 0.8, Height: 0.02 },
+  });
+  for (let page = 1; page <= pageCount; page++) {
+    const lineIds: string[] = [];
+    for (let line = 0; line < 10; line++) {
+      const wordIds: string[] = [];
+      for (let word = 0; word < 4; word++) {
+        const id = `word-${page}-${line}-${word}`;
+        wordIds.push(id);
+        blocks.push({
+          Id: id,
+          BlockType: 'WORD',
+          Text: `w${word}`,
+          Page: page,
+          Geometry: geometry(line * 0.05),
+        });
+      }
+      const id = `line-${page}-${line}`;
+      lineIds.push(id);
+      blocks.push({
+        Id: id,
+        BlockType: 'LINE',
+        Text: 'w0 w1 w2 w3',
+        Page: page,
+        Geometry: geometry(line * 0.05),
+        Relationships: [{ Type: 'CHILD', Ids: wordIds }],
+      });
+    }
+    blocks.push({
+      Id: `text-${page}`,
+      BlockType: 'LAYOUT_TEXT',
+      Page: page,
+      Geometry: geometry(0),
+      Relationships: [{ Type: 'CHILD', Ids: lineIds }],
+    });
+  }
+  return { documentId: 'doc-textract-scale', response: { page_count: pageCount, blocks } };
 }
 
 describe('mapAwsTextractToParsedDocument golden fixtures', () => {
@@ -315,5 +359,17 @@ describe('mapAwsTextractToParsedDocument unit cases', () => {
     expect(parsed.markdown).toContain('**What is the total?:** $42');
     expect(parsed.markdown).toContain('[Signature]');
     expect(ParsedDocumentSchema.safeParse(parsed).success).toBe(true);
+  });
+});
+
+describe('mapAwsTextractToParsedDocument document scale', () => {
+  test('conversion work grows linearly with page count', () => {
+    // Page membership and markdown rendering used to rescan every element per page.
+    const growth = perPageGraphReadGrowth(
+      syntheticTextractInput,
+      mapAwsTextractToParsedDocument,
+      10
+    );
+    expect(growth).toBeLessThan(1.5);
   });
 });

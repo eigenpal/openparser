@@ -108,11 +108,14 @@ def sync_detailed(
 ) -> Response[ErrorResponse | Job]:
     """ Get job status and result
 
-     Tenant-scoped durable job read. Jobs belonging to another tenant return `404`. Batch jobs
-    include cursor-paginated child summaries. Playground tokens (`ocr:playground`) and `ocr:full`
-    keys are both accepted. Successful parse jobs return the originally requested `output_format`
-    in `result`; use `GET /jobs/{id}/result?format=` to select an alternate stored representation
-    without re-running OCR.
+     Tenant-scoped durable job read. Jobs belonging to another tenant return `404`.
+    Playground tokens (`ocr:playground`) and `ocr:full` keys are both accepted.
+    Batch jobs include cursor-paginated child summaries. A page can include up to 16 MiB
+    of stored results. A succeeded child can have no inline `result`. Use the child's
+    `job_id` to fetch an extraction with `GET /jobs/{id}` or a parse with `GET /jobs/{id}/result`.
+    Successful parse jobs include the originally requested representation in `result`
+    when it fits the 10 MiB inline limit. Use `GET /jobs/{id}/result?format=` to read
+    an alternate stored representation without running OCR again.
 
     Args:
         id (str): Prefixed public id for an OCR job (`opj_…`). Example: opj_V1StGXR8_Z5jdHi6B-myT.
@@ -151,11 +154,14 @@ def sync(
 ) -> ErrorResponse | Job | None:
     """ Get job status and result
 
-     Tenant-scoped durable job read. Jobs belonging to another tenant return `404`. Batch jobs
-    include cursor-paginated child summaries. Playground tokens (`ocr:playground`) and `ocr:full`
-    keys are both accepted. Successful parse jobs return the originally requested `output_format`
-    in `result`; use `GET /jobs/{id}/result?format=` to select an alternate stored representation
-    without re-running OCR.
+     Tenant-scoped durable job read. Jobs belonging to another tenant return `404`.
+    Playground tokens (`ocr:playground`) and `ocr:full` keys are both accepted.
+    Batch jobs include cursor-paginated child summaries. A page can include up to 16 MiB
+    of stored results. A succeeded child can have no inline `result`. Use the child's
+    `job_id` to fetch an extraction with `GET /jobs/{id}` or a parse with `GET /jobs/{id}/result`.
+    Successful parse jobs include the originally requested representation in `result`
+    when it fits the 10 MiB inline limit. Use `GET /jobs/{id}/result?format=` to read
+    an alternate stored representation without running OCR again.
 
     Args:
         id (str): Prefixed public id for an OCR job (`opj_…`). Example: opj_V1StGXR8_Z5jdHi6B-myT.
@@ -189,11 +195,14 @@ async def asyncio_detailed(
 ) -> Response[ErrorResponse | Job]:
     """ Get job status and result
 
-     Tenant-scoped durable job read. Jobs belonging to another tenant return `404`. Batch jobs
-    include cursor-paginated child summaries. Playground tokens (`ocr:playground`) and `ocr:full`
-    keys are both accepted. Successful parse jobs return the originally requested `output_format`
-    in `result`; use `GET /jobs/{id}/result?format=` to select an alternate stored representation
-    without re-running OCR.
+     Tenant-scoped durable job read. Jobs belonging to another tenant return `404`.
+    Playground tokens (`ocr:playground`) and `ocr:full` keys are both accepted.
+    Batch jobs include cursor-paginated child summaries. A page can include up to 16 MiB
+    of stored results. A succeeded child can have no inline `result`. Use the child's
+    `job_id` to fetch an extraction with `GET /jobs/{id}` or a parse with `GET /jobs/{id}/result`.
+    Successful parse jobs include the originally requested representation in `result`
+    when it fits the 10 MiB inline limit. Use `GET /jobs/{id}/result?format=` to read
+    an alternate stored representation without running OCR again.
 
     Args:
         id (str): Prefixed public id for an OCR job (`opj_…`). Example: opj_V1StGXR8_Z5jdHi6B-myT.
@@ -232,11 +241,14 @@ async def asyncio(
 ) -> ErrorResponse | Job | None:
     """ Get job status and result
 
-     Tenant-scoped durable job read. Jobs belonging to another tenant return `404`. Batch jobs
-    include cursor-paginated child summaries. Playground tokens (`ocr:playground`) and `ocr:full`
-    keys are both accepted. Successful parse jobs return the originally requested `output_format`
-    in `result`; use `GET /jobs/{id}/result?format=` to select an alternate stored representation
-    without re-running OCR.
+     Tenant-scoped durable job read. Jobs belonging to another tenant return `404`.
+    Playground tokens (`ocr:playground`) and `ocr:full` keys are both accepted.
+    Batch jobs include cursor-paginated child summaries. A page can include up to 16 MiB
+    of stored results. A succeeded child can have no inline `result`. Use the child's
+    `job_id` to fetch an extraction with `GET /jobs/{id}` or a parse with `GET /jobs/{id}/result`.
+    Successful parse jobs include the originally requested representation in `result`
+    when it fits the 10 MiB inline limit. Use `GET /jobs/{id}/result?format=` to read
+    an alternate stored representation without running OCR again.
 
     Args:
         id (str): Prefixed public id for an OCR job (`opj_…`). Example: opj_V1StGXR8_Z5jdHi6B-myT.

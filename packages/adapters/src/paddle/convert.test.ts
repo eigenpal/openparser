@@ -37,6 +37,70 @@ describe('mapLayoutResultsToParsedDocument golden fixtures', () => {
 });
 
 describe('mapLayoutResultsToParsedDocument unit cases', () => {
+  test('keeps PaddleX layout roles, geometry and reading order without guessing caption targets', () => {
+    const blocks = [
+      ['header_image', 'Brand'],
+      ['abstract', 'Summary'],
+      ['figure_title', 'Figure 1'],
+      ['vision_footnote', 'Image source'],
+      ['display_formula', '$$ E = mc^2 $$'],
+      ['formula_number', '(1)'],
+      ['inline_formula', '$ x + y $'],
+      ['reference_content', 'Book'],
+      ['footer_image', ''],
+    ];
+    const parsed = mapLayoutResultsToParsedDocument({
+      documentId: 'doc-layout',
+      pages: [{ number: 1, width: 100, height: 100 }],
+      layoutResults: [
+        {
+          prunedResult: {
+            parsing_res_list: blocks.map(([block_label, block_content], i) => ({
+              block_id: i,
+              block_label,
+              block_content,
+              block_bbox: [0, i * 10, 100, i * 10 + 10],
+            })),
+          },
+        },
+      ],
+    });
+
+    expect(parsed.elements.map((e) => (e.kind === 'text' ? e.role : e.kind))).toEqual([
+      'figure',
+      'paragraph',
+      'caption',
+      'footnote',
+      'formula',
+      'other',
+      'formula',
+      'paragraph',
+      'figure',
+    ]);
+    expect(parsed.elements.map((e) => e.source?.native_label)).toEqual(
+      blocks.map(([label]) => label)
+    );
+    expect(parsed.elements[2]?.locations[0]?.bbox).toEqual({
+      left: 0,
+      top: 20,
+      right: 100,
+      bottom: 30,
+    });
+    expect(parsed.pages[0]?.reading_order).toEqual(parsed.elements.map((e) => e.id));
+    expect(parsed.relations).toEqual([]);
+    expect(parsed.elements[4]).toMatchObject({ value: 'E = mc^2', format: 'latex' });
+    expect(parsed.elements[6]).toMatchObject({ value: 'x + y', format: 'latex' });
+    expect(parsed.markdown).toBe(
+      '[Figure: Brand]\n\nSummary\n\nFigure 1\n\nImage source\n\n$$E = mc^2$$\n\n(1)\n\n$x + y$\n\nBook'
+    );
+    expect(parsed.text).toBe(
+      blocks
+        .map(([, text]) => text)
+        .filter(Boolean)
+        .join('\n\n')
+    );
+  });
+
   test('normalizes block text, contents, and derived markdown without changing formulas', () => {
     const parsed = mapLayoutResultsToParsedDocument({
       documentId: 'doc-latex',
@@ -193,6 +257,11 @@ describe('mapLayoutResultsToParsedDocument unit cases', () => {
     const input = loadJson<MapLayoutResultsInput>(join(FIXTURES_DIR, 'glm-ocr-invoice.input.json'));
     const parsed = mapLayoutResultsToParsedDocument(input);
     expect(parsed.provenance).toMatchObject({ provider: 'zai', model: 'glm-ocr' });
+    expect(parsed.elements[2]).toMatchObject({
+      kind: 'text',
+      role: 'footnote',
+      source: { native_label: 'vision_footnote' },
+    });
     expect(
       parsed.elements.every((element) => element.id.startsWith('glm-ocr-invoice-glm-1-'))
     ).toBe(true);

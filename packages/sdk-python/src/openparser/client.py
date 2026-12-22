@@ -61,7 +61,20 @@ from openparser.errors import (
 )
 
 DEFAULT_BASE_URL = "https://api.openparser.dev"
-DEFAULT_TIMEOUT_SECONDS = 300.0
+
+
+class _DefaultTimeout(float):
+    """The default `timeout_seconds`, told apart from a value the caller passed."""
+
+    def __repr__(self) -> str:
+        return float.__repr__(self)
+
+
+DEFAULT_TIMEOUT_SECONDS: float = _DefaultTimeout(300.0)
+# Hosted sync wait (300 s) plus 120 s for admission before the wait starts.
+_DEFAULT_SYNC_TIMEOUT_SECONDS = 420.0
+# Requests the API holds open for its sync wait limit before answering 200 or 202.
+_HELD_SYNC_PATHS = frozenset({"/parse", "/extract"})
 DEFAULT_POLL_INTERVAL_SECONDS = 2.0
 DEFAULT_WAIT_TIMEOUT_SECONDS = 300.0
 TERMINAL_JOB_STATUSES = frozenset({"succeeded", "failed", "indeterminate"})
@@ -214,7 +227,19 @@ def _is_retryable_request(method: str, headers: Any = None) -> bool:
 
 
 class OpenParserClient:
-    """Top-level OpenParser API client."""
+    """Top-level OpenParser API client.
+
+    Args:
+        timeout_seconds: httpx timeout for each request (connect, read, write and
+            pool), 300 s by default; `None` disables it. `parse.sync()` and
+            `extract.sync()` default to 420 s instead: the API holds them for its
+            sync wait limit (300 s on the hosted API), counted after it has
+            received and admitted the upload, then answers with the result or, if
+            processing is still running, a `202` job reference to poll with
+            `wait_for_job()`. The extra 120 s for admission keep the client
+            listening until that `202` arrives. A value you pass applies to every
+            request, sync ones included.
+    """
 
     def __init__(
         self,
@@ -237,6 +262,11 @@ class OpenParserClient:
             base_url or os.getenv("OPENPARSER_BASE_URL") or DEFAULT_BASE_URL
         ).rstrip("/")
         self.timeout_seconds = timeout_seconds
+        self._sync_timeout_seconds = (
+            _DEFAULT_SYNC_TIMEOUT_SECONDS
+            if isinstance(timeout_seconds, _DefaultTimeout)
+            else timeout_seconds
+        )
         self.max_retries = max_retries
         # The generated client owns the httpx.Client. Retries stay in `_send`, so
         # they apply the same way to every endpoint and keep httpx_args (TLS, proxies).
@@ -270,6 +300,8 @@ class OpenParserClient:
         """Send a request built by a generated builder, retrying where the policy allows."""
         http = self._generated.get_httpx_client()
         may_retry = _is_retryable_request(kwargs["method"], kwargs.get("headers"))
+        if kwargs["method"].upper() == "POST" and kwargs["url"] in _HELD_SYNC_PATHS:
+            kwargs = {**kwargs, "timeout": self._sync_timeout_seconds}
         for attempt in range(self.max_retries + 1):
             try:
                 response = http.request(**kwargs)

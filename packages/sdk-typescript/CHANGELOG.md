@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.40
+
+### Minor Changes
+
+- 00b6d0c: `GET /models/ocr` now reports whether a model can return tables with rows and cells in `capabilities.tables`. The TypeScript and Python SDKs expose the same field. Older servers omit it, so treat a missing value as unknown.
+
+### Patch Changes
+
+- 00b6d0c: Large batches now keep every child summary available while limiting inline results to 16 MiB per page. If a succeeded child has no `result`, use its `job_id` to fetch the full result with `GET /jobs/{id}` for extraction or `GET /jobs/{id}/result` for parsing. When a file exceeds the selected model's size, image or page limits, the error identifies the affected `client_item_id`.
+- 00b6d0c: The TypeScript and Python SDKs now wait up to 420 seconds by default for synchronous parse and extract calls. This gives the API time to return a job ID when processing exceeds its five-minute wait. Explicit timeouts still apply and other requests keep their 300-second default.
+
+  When the API returns a job ID, `openparser parse sync` and `openparser extract sync` poll for up to five more minutes. If the job still needs time, the CLI prints its ID and the command to resume.
+
 ## 1.0.39
 
 ### Patch Changes

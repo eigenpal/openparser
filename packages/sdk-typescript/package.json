@@ -1,6 +1,6 @@
 {
   "name": "@openparser/sdk",
-  "version": "1.0.39",
+  "version": "1.0.40",
   "description": "Parse documents and extract structured data with TypeScript",
   "type": "module",
   "main": "./dist/index.js",
@@ -37,11 +37,11 @@
     "CHANGELOG.md"
   ],
   "scripts": {
-    "codegen": "openapi-ts -f openapi-ts.config.ts && bun scripts/fix-generated-imports.ts && prettier --write src/generated",
+    "codegen": "openapi-ts -f openapi-ts.config.ts && bun scripts/fix-generated-imports.ts && bun fmt src/generated",
     "codegen:check": "bun run codegen && git diff --exit-code src/generated/",
     "build": "bun scripts/build.ts",
     "prepack": "bun run build",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "bun check",
     "test": "bun test",
     "pack:smoke": "bun scripts/pack-smoke.ts"
   },

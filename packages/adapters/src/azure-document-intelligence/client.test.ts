@@ -1,7 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import { PDFDocument } from 'pdf-lib';
 import { tinyPngBytes } from '../test-fixtures/bytes';
-import { AZURE_DI_API_VERSION, AzureDiError, createHttpAzureDiClient } from './index';
+import {
+  AZURE_DI_API_VERSION,
+  AzureDiError,
+  AzureDiOptionError,
+  createHttpAzureDiClient,
+} from './index';
 
 function okSubmitResponse(resultId = 'result-1') {
   return new Response(null, {
@@ -409,6 +414,40 @@ describe('createHttpAzureDiClient', () => {
       message:
         'Azure Document Intelligence submit failed HTTP 400: Invalid request.: The input image dimensions are out of range.',
     });
+  });
+
+  test('refuses options that cannot run on the document before calling Azure', async () => {
+    let calls = 0;
+    const client = createHttpAzureDiClient({
+      endpoint: 'https://azure.test',
+      apiKey: 'test-key',
+      pollIntervalMs: 1,
+      fetchImpl: async () => {
+        calls += 1;
+        return okSubmitResponse();
+      },
+    });
+
+    const error = await client
+      .parse({
+        bytes: tinyPngBytes(),
+        mediaType: 'image/png',
+        documentId: 'doc-1',
+        modelId: 'prebuilt-layout',
+        outputContentFormat: 'markdown',
+        options: { pages: '2' },
+      })
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(AzureDiOptionError);
+    expect(error).toMatchObject({
+      option: 'pages',
+      documentPageCount: 1,
+      retryable: false,
+      dispatchAmbiguous: false,
+      inputRejected: false,
+    });
+    expect(calls).toBe(0);
   });
 
   test('does not blame the document for a 400 about request parameters', async () => {

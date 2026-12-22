@@ -1,6 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 
-import { GoogleDocumentAiError, createGoogleDocumentAiClient } from './index';
+import {
+  GOOGLE_DOCAI_SYNC_IMAGELESS_MAX_PDF_PAGES,
+  GOOGLE_DOCAI_SYNC_MAX_PDF_PAGES,
+  GoogleDocumentAiError,
+  createGoogleDocumentAiClient,
+  googleDocumentAiSyncMaxPdfPages,
+} from './index';
 
 const TEST_PROCESSOR_VERSION = 'pretrained-ocr-v2.1-2024-08-07';
 
@@ -46,6 +52,29 @@ const FIXTURE_DOCUMENT = {
 };
 
 describe('createGoogleDocumentAiClient', () => {
+  test.each([
+    ['a repeated page', [{ pageNumber: 1 }, { pageNumber: 1 }]],
+    ['a gap', [{ pageNumber: 1 }, { pageNumber: 3 }]],
+    ['a missing page', [{ pageNumber: 1 }, null]],
+    ['an invalid page number', [{ pageNumber: 1 }, { pageNumber: 'bad' }]],
+  ] as const)('refuses a full-document OCR response with %s', async (_, pages) => {
+    const client = createGoogleDocumentAiClient({
+      projectId: 'test',
+      location: 'eu',
+      processorId: 'test',
+      processorVersionId: TEST_PROCESSOR_VERSION,
+      auth: {
+        async getRequestHeaders() {
+          return {};
+        },
+      },
+      fetchImpl: async () => Response.json({ document: { pages } }),
+    });
+    await expect(
+      client.parse({ documentId: 'doc', bytes: new Uint8Array([1]), mediaType: 'application/pdf' })
+    ).rejects.toMatchObject({ dispatchAmbiguous: true, retryable: false });
+  });
+
   test('ProcessDocument passes processor version, options, ADC headers, and maps output', async () => {
     let seenUrl = '';
     let seenHeaders: Record<string, string> = {};
@@ -166,6 +195,16 @@ describe('createGoogleDocumentAiClient', () => {
     expect(seenBodyImageless?.processOptions).toBeUndefined();
   });
 
+  test('online page cap is 15 with page images and 30 only for imageless requests', () => {
+    // Requests that omit imagelessMode get Google's default (page images included).
+    expect(googleDocumentAiSyncMaxPdfPages({})).toBe(GOOGLE_DOCAI_SYNC_MAX_PDF_PAGES);
+    expect(googleDocumentAiSyncMaxPdfPages({ imagelessMode: false })).toBe(15);
+    expect(googleDocumentAiSyncMaxPdfPages({ imagelessMode: true })).toBe(
+      GOOGLE_DOCAI_SYNC_IMAGELESS_MAX_PDF_PAGES
+    );
+    expect(GOOGLE_DOCAI_SYNC_IMAGELESS_MAX_PDF_PAGES).toBe(30);
+  });
+
   test('classifies 429 as retryable without leaking bearer tokens from error bodies', async () => {
     const client = createGoogleDocumentAiClient({
       projectId: 'eigenpal-ocr',
@@ -206,6 +245,104 @@ describe('createGoogleDocumentAiClient', () => {
       expect(googleError.providerCode).toBe('RESOURCE_EXHAUSTED');
       expect(googleError.message).not.toContain('sk-leaked');
       expect(googleError.message).toContain('[redacted]');
+    }
+  });
+
+  test('flags only a document with no readable pages as an input rejection', async () => {
+    const errorInfo = (reason: string, domain = 'documentai.googleapis.com') => ({
+      '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+      reason,
+      domain,
+      metadata: {},
+    });
+    const cases: Array<{
+      status: number;
+      error: Record<string, unknown>;
+      expected: Partial<InstanceType<typeof GoogleDocumentAiError>>;
+    }> = [
+      // No page Google can read: the document itself.
+      {
+        status: 400,
+        error: { status: 'INVALID_ARGUMENT', details: [errorInfo('NO_PAGES')] },
+        expected: { providerCode: 'NO_PAGES', inputRejected: true, retryable: false },
+      },
+      // Not provably the document: these stay provider errors, with the reason kept.
+      ...['PAGE_LIMIT_EXCEEDED', 'DOCUMENT_SIZE_LIMIT_EXCEEDED'].map((reason) => ({
+        status: 400,
+        error: { status: 'INVALID_ARGUMENT', details: [errorInfo(reason)] },
+        expected: { providerCode: reason, inputRejected: false, retryable: false },
+      })),
+      {
+        status: 400,
+        error: { status: 'INVALID_ARGUMENT' },
+        expected: { providerCode: 'INVALID_ARGUMENT', inputRejected: false },
+      },
+      {
+        status: 400,
+        error: {
+          status: 'INVALID_ARGUMENT',
+          details: [
+            {
+              '@type': 'type.googleapis.com/google.rpc.BadRequest',
+              fieldViolations: [{ field: 'raw_document.content' }],
+            },
+          ],
+        },
+        expected: { providerCode: 'INVALID_ARGUMENT', inputRejected: false },
+      },
+      {
+        status: 400,
+        error: {
+          status: 'INVALID_ARGUMENT',
+          details: [errorInfo('PAGE_LIMIT_EXCEEDED_IN_IMAGELESS_MODE')],
+        },
+        expected: { providerCode: 'PAGE_LIMIT_EXCEEDED_IN_IMAGELESS_MODE', inputRejected: false },
+      },
+      {
+        status: 400,
+        error: { status: 'INVALID_ARGUMENT', details: [errorInfo('UNSUPPORTED_MIME_TYPE')] },
+        expected: { providerCode: 'UNSUPPORTED_MIME_TYPE', inputRejected: false },
+      },
+      {
+        status: 400,
+        error: { status: 'INVALID_ARGUMENT', details: [errorInfo('NO_PAGES', 'googleapis.com')] },
+        expected: { providerCode: 'INVALID_ARGUMENT', inputRejected: false },
+      },
+      // An outage keeps its retry, whatever the body says.
+      {
+        status: 503,
+        error: { status: 'UNAVAILABLE', details: [errorInfo('NO_PAGES')] },
+        expected: { inputRejected: false, retryable: true },
+      },
+    ];
+
+    for (const { status, error, expected } of cases) {
+      const client = createGoogleDocumentAiClient({
+        projectId: 'eigenpal-ocr',
+        location: 'eu',
+        processorId: 'proc-ocr',
+        processorVersionId: TEST_PROCESSOR_VERSION,
+        auth: {
+          async getRequestHeaders() {
+            return {};
+          },
+        },
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              error: { code: status, message: 'Request contains an invalid argument.', ...error },
+            }),
+            { status }
+          ),
+      });
+      const failure = await client
+        .parse({ bytes: new Uint8Array([1, 2, 3]), mediaType: 'image/png', documentId: 'doc-400' })
+        .then(
+          () => null,
+          (thrown: unknown) => thrown
+        );
+      expect(failure).toBeInstanceOf(GoogleDocumentAiError);
+      expect(failure).toMatchObject({ httpStatus: status, ...expected });
     }
   });
 });

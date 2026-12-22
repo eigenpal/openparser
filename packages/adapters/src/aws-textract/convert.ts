@@ -74,14 +74,23 @@ export function mapAwsTextractToParsedDocument(
   addOtherSemanticBlocks(response.blocks, blocksById, elements, nativeToElement, consumedNativeIds);
   addRelationships(response.blocks, nativeToElement, relations);
 
+  // Group elements by page in one pass (element order, each element once per page) rather
+  // than filtering every element for every page.
+  const elementsByPage = new Map<number, DocumentElement[]>();
+  for (const element of elements) {
+    for (const pageNumber of new Set(element.locations.map((location) => location.page_number))) {
+      const pageElements = elementsByPage.get(pageNumber);
+      if (pageElements) pageElements.push(element);
+      else elementsByPage.set(pageNumber, [element]);
+    }
+  }
+
   const pages: DocumentPage[] = Array.from({ length: response.page_count }, (_, index) => {
     const number = index + 1;
-    const pageElements = elements
-      .filter((element) => element.locations.some((location) => location.page_number === number))
-      .sort(
-        (left, right) =>
-          elementNativeOrder(left, nativeOrder) - elementNativeOrder(right, nativeOrder)
-      );
+    const pageElements = (elementsByPage.get(number) ?? []).sort(
+      (left, right) =>
+        elementNativeOrder(left, nativeOrder) - elementNativeOrder(right, nativeOrder)
+    );
     const layoutOrder = pageElements.filter((element) =>
       element.source?.native_type?.startsWith('LAYOUT_')
     );
