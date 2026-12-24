@@ -36,6 +36,8 @@ export interface ListJobsOptions extends SignalOptions {
 export interface GetJobOptions extends SignalOptions {
   cursor?: string;
   limit?: number;
+  /** Set to false to poll a batch without downloading child results. */
+  includeChildResults?: boolean;
 }
 
 export interface GetJobResultOptions extends SignalOptions {
@@ -47,6 +49,8 @@ export interface WaitForJobOptions extends SignalOptions {
   timeoutMs?: number;
   /** Delay between polls (default 2,000 ms). */
   pollIntervalMs?: number;
+  /** Set to false to omit child results from all polls, including the terminal response. */
+  includeChildResults?: boolean;
 }
 
 const TERMINAL_JOB_STATUSES: ReadonlySet<JobStatus> = new Set<JobStatus>([
@@ -95,7 +99,11 @@ export class JobsResource {
   }
 
   async get(jobId: string, options: GetJobOptions = {}) {
-    const { signal, ...query } = options;
+    const { signal, includeChildResults, ...page } = options;
+    const query = {
+      ...page,
+      ...(includeChildResults !== undefined ? { include_child_results: includeChildResults } : {}),
+    };
     return this.dispatch(
       () =>
         getJob({
@@ -114,7 +122,10 @@ export class JobsResource {
     const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     const deadline = Date.now() + timeoutMs;
     for (;;) {
-      const job = await this.get(jobId, { signal: options.signal });
+      const job = await this.get(jobId, {
+        signal: options.signal,
+        includeChildResults: options.includeChildResults,
+      });
       if (TERMINAL_JOB_STATUSES.has(job.status)) return job;
       const remainingMs = deadline - Date.now();
       if (remainingMs <= 0) {

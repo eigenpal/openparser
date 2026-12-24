@@ -295,17 +295,9 @@ withBaseUrl(
       .description('Fetch a job by id.')
       .option('--cursor <cursor>', 'Child pagination cursor for batch jobs')
       .option('--limit <n>', 'Child page size', intArg, 50)
+      .option('--no-child-results', 'Omit individual results when checking a batch')
   )
-).action(
-  action(
-    async (
-      jobId: string,
-      opts: { baseUrl?: string; json?: boolean; cursor?: string; limit?: number }
-    ) => {
-      await jobsGet(jobId, opts);
-    }
-  )
-);
+).action(action(jobsGet));
 
 withBaseUrl(
   addJsonFlag(

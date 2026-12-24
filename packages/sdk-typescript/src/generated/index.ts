@@ -162,6 +162,7 @@ export type {
   GetJobSourceResponse,
   GetJobSourceResponses,
   IdempotencyKey,
+  IncludeChildResults,
   Job,
   JobAccepted,
   JobFailure,

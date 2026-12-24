@@ -13,9 +13,16 @@ function abortError(signal: AbortSignal): unknown {
   return new DOMException('The operation was aborted.', 'AbortError');
 }
 
+function testFetch(reply: (request: Request) => Promise<Response>): typeof globalThis.fetch {
+  return Object.assign(
+    (input: RequestInfo | URL, init?: RequestInit) =>
+      reply(input instanceof Request && !init ? input : new Request(input, init)),
+    { preconnect() {} }
+  );
+}
+
 function hangingFetch(): typeof globalThis.fetch {
-  return async (input: Request | string | URL) => {
-    const req = input instanceof Request ? input : new Request(input.toString());
+  return testFetch(async (req) => {
     return new Promise<Response>((_resolve, reject) => {
       if (req.signal.aborted) {
         reject(abortError(req.signal));
@@ -25,7 +32,7 @@ function hangingFetch(): typeof globalThis.fetch {
         once: true,
       });
     });
-  };
+  });
 }
 
 interface MockResponse {
@@ -34,19 +41,20 @@ interface MockResponse {
   headers?: Record<string, string>;
 }
 
+interface CapturedRequest {
+  url: string;
+  method: string;
+  auth: string | null;
+  body?: string;
+  headers: Record<string, string>;
+}
+
 function mockFetch(
   responses: MockResponse[],
-  capturedRequests?: {
-    url: string;
-    method: string;
-    auth: string | null;
-    body?: string;
-    headers?: Record<string, string>;
-  }[]
+  capturedRequests?: CapturedRequest[]
 ): typeof globalThis.fetch {
   let i = 0;
-  return async (input: Request | string | URL): Promise<Response> => {
-    const req = input instanceof Request ? input : new Request(input.toString());
+  return testFetch(async (req) => {
     const r = responses[i] ?? responses[responses.length - 1];
     if (i < responses.length - 1) i += 1;
     if (capturedRequests) {
@@ -66,12 +74,12 @@ function mockFetch(
       status: r.status,
       headers: { 'content-type': 'application/json', ...(r.headers ?? {}) },
     });
-  };
+  });
 }
 
 describe('OpenParserClient', () => {
   test('attaches bearer auth and telemetry headers', async () => {
-    const captured: { auth: string | null; headers?: Record<string, string> }[] = [];
+    const captured: CapturedRequest[] = [];
     const client = new OpenParserClient({
       apiKey: 'eg_test_key',
       baseUrl: 'https://api.openparser.dev',
@@ -87,12 +95,7 @@ describe('OpenParserClient', () => {
   });
 
   test('parse.sync sends multipart with idempotency key', async () => {
-    const captured: {
-      url: string;
-      method: string;
-      headers?: Record<string, string>;
-      body?: string;
-    }[] = [];
+    const captured: CapturedRequest[] = [];
     const client = new OpenParserClient({
       apiKey: 'eg_test',
       baseUrl: 'https://api.openparser.dev',
@@ -132,8 +135,24 @@ describe('OpenParserClient', () => {
     expect(source).toBeInstanceOf(Blob);
   });
 
+  test('jobs.get preserves explicit false for batch polling and omits unset options', async () => {
+    const requests: CapturedRequest[] = [];
+    const client = new OpenParserClient({
+      apiKey: crypto.randomUUID(),
+      fetch: mockFetch([{ status: 200, body: { id: 'opj_test', status: 'running' } }], requests),
+    });
+    await client.jobs.get('opj_test');
+    await client.jobs.get('opj_test', { cursor: '5', limit: 10, includeChildResults: false });
+    expect(new URL(requests[0]!.url).search).toBe('');
+    expect(Object.fromEntries(new URL(requests[1]!.url).searchParams)).toEqual({
+      cursor: '5',
+      limit: '10',
+      include_child_results: 'false',
+    });
+  });
+
   test('jobs.waitFor polls until the job is terminal', async () => {
-    const requests: { url: string; method: string; auth: string | null }[] = [];
+    const requests: CapturedRequest[] = [];
     const client = new OpenParserClient({
       apiKey: 'test-key',
       baseUrl: 'https://api.openparser.dev',
@@ -150,7 +169,31 @@ describe('OpenParserClient', () => {
     const job = await client.jobs.waitFor('opj_test', { pollIntervalMs: 1 });
 
     expect(job.status).toBe('succeeded');
-    expect(requests).toHaveLength(2);
+    expect(requests.map((request) => new URL(request.url).search)).toEqual(['', '']);
+  });
+
+  test('jobs.waitFor keeps child results disabled through the terminal response', async () => {
+    const requests: CapturedRequest[] = [];
+    const client = new OpenParserClient({
+      apiKey: crypto.randomUUID(),
+      fetch: mockFetch(
+        ['running', 'succeeded'].map((status) => ({
+          status: 200,
+          body: { id: 'opj_batch', operation: 'parse_batch', status },
+        })),
+        requests
+      ),
+    });
+
+    const job = await client.jobs.waitFor('opj_batch', {
+      includeChildResults: false,
+      pollIntervalMs: 1,
+    });
+    expect(job.status).toBe('succeeded');
+    expect(requests.map((request) => new URL(request.url).search)).toEqual([
+      '?include_child_results=false',
+      '?include_child_results=false',
+    ]);
   });
 
   test('jobs.waitFor times out on a job that never finishes', async () => {
@@ -167,7 +210,7 @@ describe('OpenParserClient', () => {
   });
 
   test('jobs review helpers call the review endpoints', async () => {
-    const captured: { url: string; method: string; body?: string }[] = [];
+    const captured: CapturedRequest[] = [];
     const review = {
       job_id: 'opj_test',
       status: 'pending',
@@ -289,7 +332,7 @@ describe('OpenParserClient', () => {
   });
 
   test('retries retriable responses', async () => {
-    const captured: { url: string }[] = [];
+    const captured: CapturedRequest[] = [];
     const client = new OpenParserClient({
       apiKey: 'eg_test',
       baseUrl: 'https://api.openparser.dev',
@@ -319,7 +362,7 @@ describe('OpenParserClient', () => {
   });
 
   test('reuses the generated idempotency key across admission retries', async () => {
-    const captured: { headers?: Record<string, string> }[] = [];
+    const captured: CapturedRequest[] = [];
     const client = new OpenParserClient({
       apiKey: 'eg_test',
       baseUrl: 'https://api.openparser.dev',
@@ -383,11 +426,10 @@ describe('OpenParserClient', () => {
       baseUrl: 'https://api.openparser.dev',
       timeoutMs: 60_000,
       maxRetries: 0,
-      fetch: async (input) => {
-        const req = input instanceof Request ? input : new Request(input.toString());
+      fetch: testFetch(async (req) => {
         observedSignal = req.signal;
         return hangingFetch()(req);
-      },
+      }),
     });
 
     const promise = client.models.ocr({ signal: caller.signal });
@@ -408,14 +450,13 @@ describe('OpenParserClient', () => {
       baseUrl: 'https://api.openparser.dev',
       timeoutMs,
       maxRetries: 0,
-      fetch: async (input) => {
-        const req = input instanceof Request ? input : new Request(input.toString());
+      fetch: testFetch(async (req) => {
         observedSignal = req.signal;
         return new Response(JSON.stringify({ data: [] }), {
           status: 200,
           headers: { 'content-type': 'application/json' },
         });
-      },
+      }),
     });
 
     await client.models.ocr();

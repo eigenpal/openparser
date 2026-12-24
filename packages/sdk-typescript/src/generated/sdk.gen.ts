@@ -349,7 +349,8 @@ export const listJobs = <ThrowOnError extends boolean = false>(
  *
  * Tenant-scoped durable job read. Jobs belonging to another tenant return `404`.
  * Playground tokens (`ocr:playground`) and `ocr:full` keys are both accepted.
- * Batch jobs include cursor-paginated child summaries. A page can include up to 16 MiB
+ * Batch jobs include cursor-paginated child summaries. Set `include_child_results=false`
+ * to omit child results while polling. By default a page can include up to 16 MiB
  * of stored results. A succeeded child can have no inline `result`. Use the child's
  * `job_id` to fetch an extraction with `GET /jobs/{id}` or a parse with `GET /jobs/{id}/result`.
  * Successful parse jobs include the originally requested representation in `result`

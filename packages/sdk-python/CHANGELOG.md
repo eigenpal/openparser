@@ -1,5 +1,11 @@
 # openparser-sdk
 
+## 1.0.41
+
+### Patch Changes
+
+- 3697446: Check a batch without downloading completed child results on every request. Use `openparser jobs get <id> --no-child-results` or `GET /jobs/{id}?include_child_results=false`. The TypeScript and Python SDKs also accept this option when fetching a job or waiting for it to finish. Status, progress and per-file errors remain available.
+
 ## 1.0.40
 
 ### Minor Changes

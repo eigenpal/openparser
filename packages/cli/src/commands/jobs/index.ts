@@ -26,6 +26,7 @@ interface JobGetOpts {
   json?: boolean;
   cursor?: string;
   limit?: number;
+  childResults?: boolean;
 }
 
 interface JobResultOpts {
@@ -152,6 +153,8 @@ export async function jobsGet(jobId: string, opts: JobGetOpts): Promise<void> {
   const result = await client.jobs.get(jobId, {
     cursor: opts.cursor,
     limit: opts.limit,
+    // Commander sets childResults to true when the negated flag is absent.
+    includeChildResults: opts.childResults === false ? false : undefined,
   });
   writeJson(result);
 }

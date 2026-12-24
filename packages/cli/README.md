@@ -65,6 +65,7 @@ openparser extract sync ./invoice.pdf --schema ./invoice.schema.json
 openparser extract suggest-schema --parse-job-id opj_...
 openparser extract batch --request ./extract-batch.json
 openparser jobs list --status succeeded --limit 10
+openparser jobs get opj_... --no-child-results --json
 openparser files upload ./contract.pdf
 ```
 

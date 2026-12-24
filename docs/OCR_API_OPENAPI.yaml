@@ -85,6 +85,14 @@ components:
         minimum: 1
         maximum: 100
         default: 50
+    IncludeChildResults:
+      name: include_child_results
+      in: query
+      required: false
+      description: "Set to `false` to poll a batch without downloading child results. Child IDs,\nstatuses, errors and pagination are unchanged. Ignored for single jobs.\n"
+      schema:
+        type: boolean
+        default: true
     JobListCursor:
       name: cursor
       in: query
@@ -5594,11 +5602,12 @@ paths:
       tags:
         - jobs
       summary: Get job status and result
-      description: "Tenant-scoped durable job read. Jobs belonging to another tenant return `404`.\nPlayground tokens (`ocr:playground`) and `ocr:full` keys are both accepted.\nBatch jobs include cursor-paginated child summaries. A page can include up to 16 MiB\nof stored results. A succeeded child can have no inline `result`. Use the child's\n`job_id` to fetch an extraction with `GET /jobs/{id}` or a parse with `GET /jobs/{id}/result`.\nSuccessful parse jobs include the originally requested representation in `result`\nwhen it fits the 10 MiB inline limit. Use `GET /jobs/{id}/result?format=` to read\nan alternate stored representation without running OCR again.\n"
+      description: "Tenant-scoped durable job read. Jobs belonging to another tenant return `404`.\nPlayground tokens (`ocr:playground`) and `ocr:full` keys are both accepted.\nBatch jobs include cursor-paginated child summaries. Set `include_child_results=false`\nto omit child results while polling. By default a page can include up to 16 MiB\nof stored results. A succeeded child can have no inline `result`. Use the child's\n`job_id` to fetch an extraction with `GET /jobs/{id}` or a parse with `GET /jobs/{id}/result`.\nSuccessful parse jobs include the originally requested representation in `result`\nwhen it fits the 10 MiB inline limit. Use `GET /jobs/{id}/result?format=` to read\nan alternate stored representation without running OCR again.\n"
       parameters:
         - $ref: '#/components/parameters/JobId'
         - $ref: '#/components/parameters/ChildCursor'
         - $ref: '#/components/parameters/ChildLimit'
+        - $ref: '#/components/parameters/IncludeChildResults'
       responses:
         '200':
           description: 'Job status, progress, and result when available'
@@ -5613,6 +5622,8 @@ paths:
                   $ref: '#/components/examples/JobBatchRunning'
                 batchMixed:
                   $ref: '#/components/examples/JobBatchMixed'
+        '400':
+          $ref: '#/components/responses/MalformedRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':

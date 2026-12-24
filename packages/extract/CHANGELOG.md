@@ -1,5 +1,12 @@
 # @openparser/extract
 
+## 1.0.41
+
+### Patch Changes
+
+- @openparser/lineage@1.0.41
+  - @openparser/schema@1.0.41
+
 ## 1.0.40
 
 ### Minor Changes

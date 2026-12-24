@@ -54,7 +54,12 @@ export type {
   ExtractBatchOptions,
   ExtractSyncOptions,
 } from './resources/extract';
-export type { GetJobOptions, GetJobResultOptions, ListJobsOptions } from './resources/jobs';
+export type {
+  GetJobOptions,
+  GetJobResultOptions,
+  ListJobsOptions,
+  WaitForJobOptions,
+} from './resources/jobs';
 export type { ListLlmModelsOptions } from './resources/models';
 export type {
   ParseAdmissionOptions,

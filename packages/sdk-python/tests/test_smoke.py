@@ -95,7 +95,7 @@ def test_response_fields_take_precedence_over_dict_methods(client: OpenParserCli
 
 @respx.mock
 def test_wait_for_job_polls_until_terminal(client: OpenParserClient) -> None:
-    respx.get("https://api.openparser.dev/jobs/opj_123").mock(
+    route = respx.get("https://api.openparser.dev/jobs/opj_123").mock(
         side_effect=[
             httpx.Response(200, json=job_terminal(status="running")),
             httpx.Response(200, json=job_terminal(status="succeeded", result={"page_count": 3})),
@@ -106,6 +106,24 @@ def test_wait_for_job_polls_until_terminal(client: OpenParserClient) -> None:
 
     assert result.status == "succeeded"
     assert result.result.page_count == 3
+    assert [call.request.url.query for call in route.calls] == [b"", b""]
+
+
+@respx.mock
+def test_wait_for_job_omits_child_results_through_terminal_response(client: OpenParserClient) -> None:
+    route = respx.get("https://api.openparser.dev/jobs/opj_batch").mock(
+        side_effect=[
+            httpx.Response(200, json={"id": "opj_batch", "operation": "parse_batch", "status": status})
+            for status in ("running", "succeeded")
+        ]
+    )
+    result = client.wait_for_job("opj_batch", poll_interval_seconds=0, include_child_results=False)
+
+    assert result.status == "succeeded"
+    assert [call.request.url.query for call in route.calls] == [
+        b"include_child_results=false",
+        b"include_child_results=false",
+    ]
 
 
 @respx.mock
@@ -133,3 +151,10 @@ def test_unset_query_parameters_are_not_sent(client: OpenParserClient) -> None:
     assert "page" not in models.calls.last.request.url.params
     assert "limit" not in models.calls.last.request.url.params
     assert single.calls.last.request.url.query == b""
+
+    client.jobs.get("opj_1", cursor="5", limit=10, include_child_results=False)
+    assert dict(single.calls.last.request.url.params) == {
+        "cursor": "5",
+        "limit": "10",
+        "include_child_results": "false",
+    }

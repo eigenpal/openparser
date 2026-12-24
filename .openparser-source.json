@@ -1,6 +1,6 @@
 {
   "source": "eigenpal/eigenpal",
   "mirror": "eigenpal/openparser",
-  "sourceSha": "f469ddd39f88e67cddfcad53f9228a5552c5be29",
+  "sourceSha": "714414b53898209dad683e80a99406be01ddb547",
   "generatedBy": "scripts/release/openparser/sync-public-openparser.ts"
 }

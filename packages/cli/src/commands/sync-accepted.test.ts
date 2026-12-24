@@ -22,6 +22,7 @@ let server: ReturnType<typeof Bun.serve>;
 let workDir: string;
 let file: string;
 const posts: string[] = [];
+const jobReads: URLSearchParams[] = [];
 const jobs = new Map<string, JobState>();
 
 function accepted(id: string, operation: 'parse' | 'extract'): JobAccepted {
@@ -42,7 +43,7 @@ beforeAll(() => {
   server = Bun.serve({
     port: 0,
     async fetch(req) {
-      const { pathname } = new URL(req.url);
+      const { pathname, searchParams } = new URL(req.url);
       if (req.method === 'POST' && (pathname === '/parse' || pathname === '/extract')) {
         await req.arrayBuffer();
         posts.push(pathname);
@@ -57,6 +58,7 @@ beforeAll(() => {
       }
       const job = pathname.match(/^\/jobs\/([^/]+)$/);
       if (req.method === 'GET' && job) {
+        jobReads.push(searchParams);
         const id = job[1]!;
         const state = jobs.get(id) ?? { status: 'running' };
         return Response.json({
@@ -100,6 +102,20 @@ async function runCli(args: string[]) {
   ]);
   return { stdout, stderr, exitCode };
 }
+
+it('jobs get preserves pagination and omits child results on request', async () => {
+  const before = jobReads.length;
+  const args = ['jobs', 'get', 'opj_batch', '--json'];
+  const full = await runCli(args);
+  expect(full.exitCode).toBe(0);
+  const status = await runCli([...args, '--no-child-results', '--cursor', '5', '--limit', '10']);
+  expect(status.exitCode).toBe(0);
+  expect(JSON.parse(status.stdout).id).toBe('opj_batch');
+  expect(jobReads.slice(before).map((query) => Object.fromEntries(query))).toEqual([
+    { limit: '50' },
+    { cursor: '5', limit: '10', include_child_results: 'false' },
+  ]);
+});
 
 describe('parse sync / extract sync when the API answers 202', () => {
   it('parse sync waits for the accepted job and prints its result', async () => {

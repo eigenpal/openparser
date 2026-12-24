@@ -341,10 +341,12 @@ class OpenParserClient:
         *,
         timeout_seconds: float = DEFAULT_WAIT_TIMEOUT_SECONDS,
         poll_interval_seconds: float = DEFAULT_POLL_INTERVAL_SECONDS,
+        include_child_results: Optional[bool] = None,
     ) -> Any:
+        """Poll until terminal. Set include_child_results=False to omit results on every batch read."""
         deadline = time.monotonic() + timeout_seconds
         while time.monotonic() < deadline:
-            job = self.jobs.get(job_id)
+            job = self.jobs.get(job_id, include_child_results=include_child_results)
             status = (
                 job.get("status")
                 if isinstance(job, dict)
@@ -499,9 +501,13 @@ class JobsResource:
         *,
         cursor: Optional[str] = None,
         limit: Optional[int] = None,
+        include_child_results: Optional[bool] = None,
     ) -> Any:
         kwargs = get_job._get_kwargs(
-            job_id, cursor=optional(cursor), limit=optional(limit)
+            job_id,
+            cursor=optional(cursor),
+            limit=optional(limit),
+            include_child_results=optional(include_child_results),
         )
         return self._root._request(kwargs)
 

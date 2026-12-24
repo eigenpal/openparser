@@ -116,12 +116,17 @@ const jobsPage = await client.jobs.list({ status: 'succeeded', limit: 25 });
 const firstJobId = jobsPage.data[0]?.id;
 const job = await client.jobs.get('opj_...');
 const finished = await client.jobs.waitFor('opj_...', { timeoutMs: 60_000 });
+const batch = await client.jobs.waitFor('opj_...', { includeChildResults: false });
 const parseBody = await client.jobs.result('opj_...', { format: 'openparser@1' });
 const bytes = await client.jobs.source('opj_...');
 ```
 
 `jobs.result()` returns parse representations. Extract output is available on
 the job returned by `jobs.get()`.
+
+For batches, pass `includeChildResults: false` to `jobs.get()` or `jobs.waitFor()`
+to keep per-file statuses and errors without downloading child results. This
+applies to the final poll too.
 
 ## Files
 

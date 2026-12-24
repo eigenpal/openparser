@@ -75,12 +75,13 @@ Fetch a job by id.
 
 ### Options
 
-| Flag                | Required | Default | Description                            |
-| ------------------- | -------- | ------- | -------------------------------------- |
-| `--cursor <cursor>` | no       |         | Child pagination cursor for batch jobs |
-| `--limit <n>`       | no       | `50`    | Child page size                        |
-| `--json`            | no       |         | Output the raw server response as JSON |
-| `--base-url <url>`  | no       |         | OpenParser API base URL                |
+| Flag                 | Required | Default | Description                                   |
+| -------------------- | -------- | ------- | --------------------------------------------- |
+| `--cursor <cursor>`  | no       |         | Child pagination cursor for batch jobs        |
+| `--limit <n>`        | no       | `50`    | Child page size                               |
+| `--no-child-results` | no       |         | Omit individual results when checking a batch |
+| `--json`             | no       |         | Output the raw server response as JSON        |
+| `--base-url <url>`   | no       |         | OpenParser API base URL                       |
 
 ### `openparser jobs result [options] <jobId>`
 

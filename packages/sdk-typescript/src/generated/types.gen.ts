@@ -1627,6 +1627,13 @@ export type ChildCursor = string;
 export type ChildLimit = number;
 
 /**
+ * Set to `false` to poll a batch without downloading child results. Child IDs,
+ * statuses, errors and pagination are unchanged. Ignored for single jobs.
+ *
+ */
+export type IncludeChildResults = boolean;
+
+/**
  * Opaque pagination cursor from a prior `JobListResponse.next_cursor`. Jobs are
  * returned newest-first (`created_at` descending, `id` descending tie-break).
  *
@@ -2495,11 +2502,21 @@ export type GetJobData = {
      * Maximum number of batch child summaries to return.
      */
     limit?: number;
+    /**
+     * Set to `false` to poll a batch without downloading child results. Child IDs,
+     * statuses, errors and pagination are unchanged. Ignored for single jobs.
+     *
+     */
+    include_child_results?: boolean;
   };
   url: '/jobs/{id}';
 };
 
 export type GetJobErrors = {
+  /**
+   * Malformed request
+   */
+  400: ErrorResponse;
   /**
    * Missing or invalid API key
    */

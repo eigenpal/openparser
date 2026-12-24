@@ -1,5 +1,9 @@
 # @openparser/schema
 
+## 1.0.41
+
+No changes in this release.
+
 ## 1.0.40
 
 No changes in this release.
