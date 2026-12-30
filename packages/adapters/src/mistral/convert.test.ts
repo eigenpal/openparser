@@ -209,6 +209,95 @@ describe('mapMistralOcrResponseToParsedDocument unit cases', () => {
     expect('text_index_unit' in parsed).toBe(false);
   });
 
+  test.each([
+    ['CRP < 5 mg/l, LDL 3.1 mmol/l and HDL > 1.0', 'CRP < 5 mg/l, LDL 3.1 mmol/l and HDL > 1.0'],
+    ['Ref <0.5\nResult 7.7\nRef >9', 'Ref <0.5\nResult 7.7\nRef >9'],
+    ['p<b and c> d, a <b and c> d', 'p<b and c> d, a <b and c> d'],
+    ['Jan Novak <jan_novak@example.com>', 'Jan Novak <jan_novak@example.com>'],
+    ['part AB_12_C, 5*3*2 mm, ~20 or ~30', 'part AB_12_C, 5*3*2 mm, ~20 or ~30'],
+    ['Price* 10, fee* 20\n* without VAT', 'Price* 10, fee* 20\n* without VAT'],
+    ['Card **** **** **** 1234', 'Card **** **** **** 1234'],
+    ['C:\\data\\_old\\*.txt and *.pdf;*.docx', 'C:\\data\\_old\\*.txt and *.pdf;*.docx'],
+    ['*p<0.05, **p<0.01, ***p<0.001', '*p<0.05, **p<0.01, ***p<0.001'],
+    ['Price**, fee**', 'Price**, fee**'],
+    ['Date: __/__/____ [_] Yes [_] No (__) (__)', 'Date: __/__/____ [_] Yes [_] No (__) (__)'],
+    [
+      '$x^*$ and $y^*$, $\\hat{x}_{1} + \\hat{y}_{2}$',
+      '$x^*$ and $y^*$, $\\hat{x}_{1} + \\hat{y}_{2}$',
+    ],
+    ['5*(3+2)*4 in __init__.py', '5*(3+2)*4 in __init__.py'],
+    ['<tr><td>*A</td><td>5*</td></tr>', '*A 5*'],
+    ['这是**重要**的, 这是*重要*的', '这是重要的, 这是重要的'],
+    ['Total: **$1,234.00**, *$5*, **.5 mg**', 'Total: $1,234.00, $5, .5 mg'],
+    ['J**n N**k, SK**1234**56, x**2 + y**2', 'J**n N**k, SK**1234**56, x**2 + y**2'],
+    ['|_|_|_| __-__-____', '|_|_|_| __-__-____'],
+    ['*VAT 20%, Fee**, **p<0.01, x***', '*VAT 20%, Fee**, **p<0.01, x***'],
+    ['**/**/2024, src/**/*.ts, ***-**-****', '**/**/2024, src/**/*.ts, ***-**-****'],
+    ['**Term**<sup>1</sup>, <p>**A**</p>**B**<br>**C**', 'Term1, A\nB\nC'],
+    ['| *p | 5* |', '| *p | 5* |'],
+    ['**excl. VAT\nTotal 100**', '**excl. VAT\nTotal 100**'],
+    ['<!-- image --><label><input type="checkbox" checked> Yes</label>', 'Yes'],
+    ['<table border><tr><td nowrap align="right">1</td></tr></table>', '1'],
+    ['```python\nx = 1\n```', 'x = 1'],
+    [
+      '## **Total:** 5 and **a *b* c**, ***d***, *e* and _f g_, __h__, ~~i~~, `j_k`',
+      'Total: 5 and a b c, d, e and f g, h, i, j_k',
+    ],
+    ['10<sup>3</sup> <span class="x" id=\'y\'>red</span><br/>next', '103 red\nnext'],
+    ['<table border=1><tr><td>Limit</td><td>< 5</td></tr></table>', 'Limit < 5'],
+  ])('plain text keeps every character that is not formatting: %j', (markdown, expected) => {
+    const parse = (page: Record<string, unknown>) =>
+      mapMistralOcrResponseToParsedDocument({
+        documentId: 'doc',
+        expectedPages: 1,
+        payload: { pages: [{ markdown, ...page }] },
+      });
+
+    expect(parse({}).text).toBe(expected);
+    const [block] = parse({ blocks: [{ type: 'text', content: markdown }] }).elements;
+    expect(block).toMatchObject({ kind: 'text', text: expected, spans: [{ start: 0 }] });
+  });
+
+  test('a formatting mark does not take the place of the same character further down', () => {
+    const { text, elements, relations } = mapMistralOcrResponseToParsedDocument({
+      documentId: 'doc',
+      expectedPages: 1,
+      payload: {
+        pages: [
+          {
+            markdown: '**Card** number **** 1234',
+            blocks: [{ type: 'text', content: '**Card** number **** 1234' }],
+            confidence_scores: {
+              word_confidence_scores: [
+                { text: '**', start_index: 0, confidence: 0.9 },
+                { text: 'Card', start_index: 2, confidence: 0.9 },
+                { text: '**', start_index: 6, confidence: 0.9 },
+                { text: ' number', start_index: 8, confidence: 0.9 },
+                { text: ' ****', start_index: 15, confidence: 0.9 },
+                { text: ' 1234', start_index: 20, confidence: 0.9 },
+              ],
+            },
+          },
+        ],
+      },
+    });
+
+    expect(text).toBe('Card number **** 1234');
+    const placed = elements.flatMap((element) =>
+      element.kind === 'text' && element.role === 'word'
+        ? element.spans.map(({ start, end }) => text.slice(start, end))
+        : []
+    );
+    expect(placed).toEqual(['Card', ' number', ' 1234']);
+    // Readers look for the words of a block in order as well.
+    const inBlock = relations.map(({ to_id }) => elements.find(({ id }) => id === to_id));
+    expect(inBlock.map((word) => (word?.kind === 'text' ? word.text : undefined))).toEqual([
+      'Card',
+      ' number',
+      ' 1234',
+    ]);
+  });
+
   test('links page word scores to the block whose markdown contains them', () => {
     const markdown = '# Claim form\n\nInsured name Edita';
     const parsed = mapMistralOcrResponseToParsedDocument({
@@ -243,7 +332,7 @@ describe('mapMistralOcrResponseToParsedDocument unit cases', () => {
         .map((relation) => parsed.elements.find((element) => element.id === relation.to_id))
         .map((element) => (element?.kind === 'text' ? element.text.trim() : undefined));
 
-    expect(childrenOf('mistral-1-block-0')).toEqual(['#', 'Claim', 'form']);
+    expect(childrenOf('mistral-1-block-0')).toEqual(['Claim', 'form']);
     expect(childrenOf('mistral-1-block-1')).toEqual(['Insured', 'name', 'Edita']);
     expect(ParsedDocumentSchema.safeParse(parsed).success).toBe(true);
   });
@@ -512,5 +601,108 @@ describe('mapMistralOcrResponseToParsedDocument page markdown', () => {
       10
     );
     expect(growth).toBeLessThan(1.5);
+  });
+});
+
+describe('mapMistralOcrResponseToParsedDocument links', () => {
+  const textOf = (markdown: string) =>
+    mapMistralOcrResponseToParsedDocument({
+      documentId: 'doc',
+      expectedPages: 1,
+      payload: { pages: [{ markdown }] },
+    }).text;
+
+  test.each([
+    ['See [the annex](https://example.com/a) now', 'See the annex now'],
+    ['See [the annex](https://example.com/a "Annex 1") now', 'See the annex now'],
+    ['See [the annex](https://example.com/a_(b)) now', 'See the annex now'],
+    ['See [the annex](<annex 1.pdf>) now', 'See the annex now'],
+    ['![Logo](img-0.jpeg) and [![Seal](img-1.jpeg)](https://example.com)', 'Logo and Seal'],
+  ])('leaves the text of a link: %s', (markdown, text) => {
+    expect(textOf(markdown)).toBe(text);
+  });
+
+  test.each([
+    'Limits apply [1](see annex\n\nDose: 5 mg daily.\n\nTotal 300 EUR (net).',
+    'Payment [2](within 30 days) is due.',
+  ])('keeps brackets that are no link: %s', (markdown) => {
+    expect(textOf(markdown)).toBe(markdown);
+  });
+
+  test('an open bracket before a link stays, and only the link goes', () => {
+    expect(textOf('Array [a, see [b](c) end')).toBe('Array [a, see b end');
+  });
+
+  test('unfinished links are read within the time limit of a test', () => {
+    // 200 KB took 4 to 36 seconds when each bracket was searched to the end of the page.
+    for (const piece of ['[', '![', '[a](', '[a](b']) {
+      const markdown = piece.repeat(200_000 / piece.length);
+      expect(textOf(markdown)).toBe(markdown);
+    }
+    for (const start of ['[a](', '![a](', '[a](b', '[a](b "c"'])
+      expect(textOf(`${start}${' '.repeat(200_000)}d`)).toBe(`${start} d`);
+  });
+});
+
+describe('text around a table', () => {
+  const html =
+    '<table><caption>In thousands of EUR</caption><tr><th>Total</th></tr></table>Unaudited';
+  const markdown = 'In thousands of EUR\n\n| Total |\n| --- |\n\nUnaudited';
+  const table = '<table><tr><th>Total</th></tr></table>';
+
+  function parse(page: Record<string, unknown>) {
+    const parsed = mapMistralOcrResponseToParsedDocument({
+      documentId: 'doc-caption',
+      expectedPages: 1,
+      payload: { model: 'mistral-ocr-4-1', pages: [{ index: 0, ...page }] },
+    });
+    return ParsedDocumentSchema.parse(parsed);
+  }
+
+  test.each([
+    ['HTML', html],
+    ['Markdown', markdown],
+  ])('a %s table block keeps it', (_name, content) => {
+    const parsed = parse({
+      markdown: content,
+      blocks: [
+        {
+          type: 'table',
+          content,
+          top_left_x: 0,
+          top_left_y: 0,
+          bottom_right_x: 10,
+          bottom_right_y: 10,
+        },
+      ],
+    });
+    expect(parsed.markdown).toBe(`In thousands of EUR\n\n${table}\n\nUnaudited`);
+  });
+
+  test.each([
+    ['| Total |\n| ---\n| 42 |'],
+    ['+---+\n| Total |\n+===+\n| 42 |\n+---+'],
+    ['---\n|\n| Total |\n|---|\n| 42 |\n***'],
+    ['<table><tr><td>Total</td></tr><tr><td>42</td></tr></table>\n```'],
+  ])('lines and marks around a table are no text: %j', (content) => {
+    const { elements } = parse({ markdown: '[t](t)', tables: [{ id: 't', content }] });
+    expect(elements.filter((element) => element.id.startsWith('mistral-1-table-0-'))).toEqual([]);
+    expect(
+      elements.flatMap((element) =>
+        element.kind === 'table' ? element.cells.map((cell) => cell.text) : []
+      )
+    ).toEqual(['Total', '42']);
+  });
+
+  test('a table without a block has it as elements', () => {
+    const parsed = parse({ markdown: '[t](t)', tables: [{ id: 't', content: html }] });
+    expect(
+      parsed.elements.flatMap((element) =>
+        element.kind === 'text' && element.text ? [[element.role, element.text]] : []
+      )
+    ).toEqual([
+      ['caption', 'In thousands of EUR'],
+      ['paragraph', 'Unaudited'],
+    ]);
   });
 });

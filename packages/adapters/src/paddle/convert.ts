@@ -7,9 +7,10 @@ import type {
   Point,
   TextRole,
 } from '@openparser/schema';
+import { HTML_COMMENT, HTML_TAG } from '../shared/html';
 import { parseCanonicalWithCapabilities } from '../shared/parse-canonical';
 import { renderCanonicalMarkdown } from '../shared/render';
-import { tableCellsFromHtml } from '../shared/table';
+import { tableCellsFromHtml, withTextAroundTable } from '../shared/table';
 import { PaddleAdapterError } from './errors';
 import {
   assertPublicFigureUri,
@@ -182,7 +183,7 @@ export function mapLayoutResultsToParsedDocument(
 
           if (chartDataTableHtml !== undefined) {
             const table = tableCellsFromHtml(chartDataTableHtml, elementId);
-            const tableElement: DocumentElement = {
+            const tableElement: Extract<DocumentElement, { kind: 'table' }> = {
               ...common,
               id: elementId,
               kind: 'table',
@@ -191,8 +192,10 @@ export function mapLayoutResultsToParsedDocument(
               cells: table.cells,
               html: chartDataTableHtml,
             };
-            elements.push(tableElement);
-            pageElementIds.push(elementId);
+            for (const part of withTextAroundTable(tableElement, table)) {
+              elements.push(part);
+              pageElementIds.push(part.id);
+            }
             plainTextParts.push(stripMarkup(chartDataTableHtml));
           }
           continue;
@@ -201,7 +204,7 @@ export function mapLayoutResultsToParsedDocument(
         // Genuine tables: unchanged — any HTML markup → table; otherwise figure.
         if (html !== undefined) {
           const table = tableCellsFromHtml(html, elementId);
-          element = {
+          const tableElement: Extract<DocumentElement, { kind: 'table' }> = {
             ...common,
             kind: 'table',
             row_count: table.rowCount,
@@ -209,7 +212,12 @@ export function mapLayoutResultsToParsedDocument(
             cells: table.cells,
             html,
           };
+          for (const part of withTextAroundTable(tableElement, table)) {
+            elements.push(part);
+            pageElementIds.push(part.id);
+          }
           plainTextParts.push(stripMarkup(html));
+          continue;
         } else {
           element = {
             ...common,
@@ -391,10 +399,7 @@ function readPolygon(
 }
 
 function stripMarkup(value: string): string {
-  return value
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return value.replace(HTML_COMMENT, ' ').replace(HTML_TAG, ' ').replace(/\s+/g, ' ').trim();
 }
 
 function clampBbox(

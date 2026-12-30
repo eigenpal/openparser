@@ -8,9 +8,16 @@ import type {
   TableCell,
   TextRole,
 } from '@openparser/schema';
+import { boxOnPage } from '../shared/box';
+import { HTML_COMMENT, HTML_TAG } from '../shared/html';
 import { parseCanonicalWithCapabilities } from '../shared/parse-canonical';
 import { createCanonicalMarkdownPageRenderer } from '../shared/render';
-import { tableCellsFromHtml } from '../shared/table';
+import {
+  isOnlyMarks,
+  tableCellsFromHtml,
+  withTextAroundTable,
+  type TextAroundTable,
+} from '../shared/table';
 import { MistralAdapterError } from './errors';
 import { MISTRAL_OCR_OUTPUT_CAPABILITIES, type MistralOcrParsedDocument } from './output';
 
@@ -184,8 +191,9 @@ export function mapMistralOcrResponseToParsedDocument(
       };
 
       let element: DocumentElement;
+      let blockElements: DocumentElement[] | undefined;
       if (normalizedType === 'table' || tableContent !== undefined) {
-        const { cells, rowCount, columnCount } = content.trimStart().startsWith('<')
+        const { cells, rowCount, columnCount, ...textAround } = content.trimStart().startsWith('<')
           ? tableCellsFromHtml(content, id)
           : parseMarkdownTable(content, id);
         element = {
@@ -196,6 +204,7 @@ export function mapMistralOcrResponseToParsedDocument(
           cells,
           ...(content.trimStart().startsWith('<') ? { html: content } : { markdown: content }),
         };
+        blockElements = withTextAroundTable(element, textAround);
       } else if (normalizedType === 'signature') {
         const plainContent = markdownToPlainText(content);
         element = {
@@ -231,8 +240,10 @@ export function mapMistralOcrResponseToParsedDocument(
           languages: [],
         };
       }
-      elements.push(element);
-      pageElementIds.push(id);
+      for (const blockElement of blockElements ?? [element]) {
+        elements.push(blockElement);
+        pageElementIds.push(blockElement.id);
+      }
       if (table) tableElementByNativeId.set(table.id, element);
     }
 
@@ -395,7 +406,11 @@ function addWordConfidenceElements(
     // exact words monotonically into this page's canonical plain text. This
     // handles repeated words without pretending native markdown offsets are
     // offsets into ParsedDocument.text.
-    const located = sequentialExactSpan(pageText, word, textCursor);
+    // A mark on its own is mostly formatting that the plain text no longer has. It gets no place and no
+    // block: whoever looks for a block's words in order would skip ahead to the same character further
+    // down, and the words between would lose their place.
+    const markOnly = /^\s*[#*_~`]+\s*$/.test(word);
+    const located = markOnly ? null : sequentialExactSpan(pageText, word, textCursor);
     if (located) textCursor = located.end;
     const spans = located
       ? [
@@ -421,7 +436,7 @@ function addWordConfidenceElements(
       },
     });
     pageElementIds.push(id);
-    if (nativeStart !== undefined) {
+    if (nativeStart !== undefined && !markOnly) {
       // The offset may point at the word's leading space; locate the word itself.
       const wordStart = nativeStart + (word.length - word.trimStart().length);
       const parent = blockNativeRanges.find(
@@ -624,19 +639,10 @@ function blockGeometry(
   ) {
     return [];
   }
-  const boundedLeft = Math.min(Math.max(left, 0), Math.max(0, width - Number.EPSILON));
-  const boundedTop = Math.min(Math.max(top, 0), Math.max(0, height - Number.EPSILON));
-  const boundedRight = Math.min(Math.max(right, boundedLeft + Number.EPSILON), width);
-  const boundedBottom = Math.min(Math.max(bottom, boundedTop + Number.EPSILON), height);
   return [
     {
       page_number: pageNumber,
-      bbox: {
-        left: boundedLeft,
-        top: boundedTop,
-        right: boundedRight,
-        bottom: boundedBottom,
-      },
+      bbox: boxOnPage({ left, top, right, bottom }, width, height),
     },
   ];
 }
@@ -703,10 +709,10 @@ function materializeUnclaimedTables(
     claimedTableIds.add(table.id);
     const id = `mistral-${pageNumber}-table-${tableIndex}`;
     const content = table.content;
-    const { cells, rowCount, columnCount } = content.trimStart().startsWith('<')
+    const { cells, rowCount, columnCount, ...textAround } = content.trimStart().startsWith('<')
       ? tableCellsFromHtml(content, id)
       : parseMarkdownTable(content, id);
-    const element: DocumentElement = {
+    const element: Extract<DocumentElement, { kind: 'table' }> = {
       id,
       kind: 'table',
       row_count: rowCount,
@@ -719,14 +725,16 @@ function materializeUnclaimedTables(
         native_type: 'table',
       },
     };
-    elements.push(element);
-    pageElementIds.push(id);
+    for (const tableElement of withTextAroundTable(element, textAround)) {
+      elements.push(tableElement);
+      pageElementIds.push(tableElement.id);
+    }
     tableElementByNativeId.set(table.id, element);
   }
 }
 
 function extractLinkTarget(value: string): string {
-  return /\[[^\]]*]\(([^)]+)\)/.exec(value)?.[1] ?? value;
+  return /\[[^[\]]*]\(([^()\n]+)\)/.exec(value)?.[1] ?? value;
 }
 
 function substituteTableMarkdown(markdown: string, tables: Map<string, string>): string {
@@ -746,17 +754,56 @@ function stripTablePlaceholders(markdown: string, tables: Map<string, string>): 
   return result;
 }
 
-/** Strip markdown/HTML into plain reading-order text for `ParsedDocument.text`. */
+/**
+ * A link's text and target. As in Markdown, the target has no spaces besides a quoted title, so
+ * "[1](see annex" and what follows it stay. Each part ends at the next bracket or quote of its kind,
+ * and "(?![ \t])" gives a run of spaces one reading, so unfinished links take no longer than other text.
+ */
+const LINK_PARTS = String.raw`\[([^[\]]*)\]\([ \t]*(?![ \t])(?:<[^<>\n]*>|[^\s()]*(?:\([^\s()]*\)[^\s()]*)*)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t]*\)`;
+const LINK = new RegExp(LINK_PARTS, 'g');
+const IMAGE = new RegExp(`!${LINK_PARTS}`, 'g');
+
+/** A letter of a script that puts spaces between words. */
+const SPACED_LETTER = String.raw`(?![\p{sc=Han}\p{sc=Hira}\p{sc=Kana}\p{sc=Hang}])\p{L}`;
+
+/**
+ * Marks around a piece of one line. When in doubt a mark stays, since it may belong to the document:
+ * a footnote ("Price*", "***p<0.001"), a sum ("5*3*2"), a formula ("x^*", "x_{1}"), a blank
+ * ("__/__/____", "|_|_|"), a file name ("*.pdf"), a masked value ("J**n N**k"). So a pair needs two
+ * neighboring runs of the same length in one table cell, and may not touch a word from outside, except in
+ * scripts without spaces ("这是**重要**的").
+ */
+const PAIRED_MARKS = [
+  ...[3, 2, 1].map(
+    (length) =>
+      new RegExp(
+        String.raw`(?<![\p{N}*^)\]}\\]|${SPACED_LETTER})(\*{${length}})(?![\s*\])},;:?]|\.\p{L}|\$(?!\d)|[-/]\*)((?:(?!\*{${length}})[^\n\t|]){1,1000})(?<![\s*[({/\\])\1(?![\p{N}*]|${SPACED_LETTER})`,
+        'gu'
+      )
+  ),
+  /(?<![\p{L}\p{N}_^)\]}\\])(_{1,2})(?![\s_\])},.;:!?/${-])([^\n\t|]{1,1000}?)(?<![\s_[({/\\])\1(?![\p{L}\p{N}_]|\.\p{L})/gu,
+  /(?<![~\\])(~~)(?![\s~])([^\n\t|]{1,1000}?)(?<![\s~\\])\1(?!~)/gu,
+  /(?<![`\\])(`)(?!`)([^`\n\t|]{1,1000})\1(?!`)/gu,
+];
+
+/**
+ * Markdown and HTML as plain text in reading order, for `ParsedDocument.text`. Only real tags and
+ * paired marks go: `<`, `>`, `*`, `_` and `~` are also ordinary characters of a document.
+ */
 function markdownToPlainText(markdown: string): string {
   let text = markdown;
   text = text.replace(/<\/(p|div|h[1-6]|li|tr|table|thead|tbody)>/gi, '\n');
   text = text.replace(/<br\s*\/?>/gi, '\n');
-  text = text.replace(/<\/t[dh]>/gi, ' ');
-  text = text.replace(/<[^>]+>/g, '');
+  // A tab, so that a mark in one cell is not paired with a mark in the next.
+  text = text.replace(/<\/t[dh]>/gi, '\t');
+  text = text.replace(HTML_COMMENT, '');
+  text = text.replace(/^[ \t]*```[\w+#-]*[ \t]*$/gm, '');
   text = text.replace(/^#{1,6}\s+/gm, '');
-  text = text.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1');
-  text = text.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1');
-  text = text.replace(/[*_~`]+/g, '');
+  text = text.replace(IMAGE, '$1');
+  text = text.replace(LINK, '$1');
+  for (const marks of PAIRED_MARKS) text = text.replace(marks, '$2');
+  // After the marks: the end of "**a**<sup>1</sup>" would touch the 1 otherwise.
+  text = text.replace(HTML_TAG, '');
   text = text
     .split('\n')
     .map((line) => line.replace(/[ \t]+/g, ' ').trim())
@@ -781,11 +828,17 @@ function sequentialExactSpan(
 function parseMarkdownTable(
   markdown: string,
   tableId: string
-): { cells: TableCell[]; rowCount: number; columnCount: number } {
-  const rows = markdown
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith('|') && line.endsWith('|'))
+): { cells: TableCell[]; rowCount: number; columnCount: number } & TextAroundTable {
+  const lines = markdown.split('\n').map((line) => line.trim());
+  const isRow = (line: string): boolean =>
+    line.length > 1 && line.startsWith('|') && line.endsWith('|');
+  const firstRow = lines.findIndex(isRow);
+  const textOf = (part: string[]): string =>
+    markdownToPlainText(
+      part.filter((line) => !isRow(line) && !isOnlyMarks(line)).join('\n')
+    ).trim();
+  const rows = lines
+    .filter(isRow)
     .map((line) =>
       line
         .slice(1, -1)
@@ -811,7 +864,13 @@ function parseMarkdownTable(
       });
     }
   }
-  return { cells, rowCount: rows.length, columnCount };
+  return {
+    cells,
+    rowCount: rows.length,
+    columnCount,
+    before: textOf(lines.slice(0, Math.max(firstRow, 0))),
+    after: textOf(lines.slice(Math.max(firstRow, 0))),
+  };
 }
 
 function readString(value: unknown): string | undefined {

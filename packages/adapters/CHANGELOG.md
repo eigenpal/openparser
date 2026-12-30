@@ -1,5 +1,25 @@
 # @openparser/adapters
 
+## 1.0.42
+
+### Patch Changes
+
+- 8d9c04b: With Azure Document Intelligence, a checkbox in a form or table is now shown as ☒ or ☐ beside its answer, such as "☐ Yes ☒ No", in the text elements, tables, form fields and Markdown. Before, the text was ":unselected: :selected: Yes No", so the answer could be read wrongly. Formulas and barcodes are now at their place in the text too.
+- 04240f3: Add `createAzureContentReader`, which reads the content of an Azure paragraph, table cell or caption with its checkboxes, formulas and barcodes at their place.
+- 6558571: With Azure Document Intelligence, text inside a figure is no longer missing from the document's Markdown. In the Markdown, the cells of a table no longer appear a second time as loose lines, and the table stands at its place on the page instead of at the end.
+- 23bbcac: With the key-value option of Azure Document Intelligence on, the label and the answer of a form field are no longer repeated beside the field in the Markdown. The contents of a table are no longer repeated as fields either. Text stays in both places where a field has only a part of a paragraph. `contains` relations now say whether a field shows a paragraph, or a table or paragraph shows the field.
+- f09e47f: OCR tables keep more of their text: a table that is cut off no longer loses its last row, a row without a closing tag is no longer merged with the next one, and "if < 5 kg or > 90 kg" is no longer shortened to "if 90 kg". Very large broken tables no longer block other work.
+- 752a575: A word or block without a width or a height, or past the edge of its page, no longer fails the whole document with Mistral OCR, Azure Document Intelligence and Google Document AI.
+- 066039b: With Google Document AI, checkboxes and radio buttons found with `selection_marks` are now in the text and the Markdown, as ☐ and ☑ beside their label. A row of boxes without clear labels is at the end of its page. Before, they were only in the list of elements, unless OCR had also read them as a character.
+- d212b28: Mistral OCR client: the time limit and a cancellation also cover the body of the answer, and `MistralOcrError` carries the `Retry-After` of a busy answer.
+- 9386933: Mistral OCR: text in round brackets after a square bracket, such as "[1](see annex", stays in the document's text unless it is a link. A missing closing bracket could remove whole paragraphs. Thousands of open brackets no longer make a page slow to read.
+- 019fa4d: Mistral OCR: text between a "<" and a later ">" is no longer dropped, and underscores, asterisks and tildes that are part of the document stay in it.
+- 5c3838f: Paddle client: PDFs sent in chunks keep hidden layers hidden. The new `@openparser/adapters/pdf-pages` entry has `appendPdfPages`, which copies pages between PDFs together with their layer settings.
+- 6e5269d: Captions and notes that Mistral OCR or PaddleOCR return together with a table, such as "in thousands of EUR", are no longer missing from the document's Markdown and from what extraction reads.
+- c5961ff: With AWS Textract, form fields, checkboxes, signatures and answers to queries are now in the document's Markdown and in extraction. Before, they were only in the list of elements. A label that ends with a colon or a question mark no longer gets a second colon. The box of a value from a form field covers the label and the value. A document that is cut to a size limit stays valid when it has tables, form fields or page images.
+- 419e3e3: With AWS Textract, a table is no longer a run of loose words in the document's Markdown and in extraction: it is a table with rows and cells, at its place on the page. Lines around the table, such as a unit or a source note, stay.
+- @openparser/schema@1.0.42
+
 ## 1.0.41
 
 ### Patch Changes

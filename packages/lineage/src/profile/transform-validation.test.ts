@@ -6,6 +6,7 @@ import {
   MAX_TRANSFORM_PROOF_BYTES,
   TRANSFORM_VALIDATORS,
   TransformIntentSchema,
+  formatOnlyDateTimeParameters,
   isTrustedTransformDocsHref,
   parseTransformProof,
   transformValidatorDescriptor,
@@ -75,6 +76,55 @@ describe('transform validator registry', () => {
     expect(verify('20 May 2025', '2025-05-20', intent).result).toBe('verified');
     expect(verify('20 May 2025 trailing', '2025-05-20', intent).result).toBe('not_applicable');
     expect(verify('20 May 2025', '2025-05-21', intent).result).toBe('contradicted');
+  });
+
+  test('reads a date however the document sets it: capitals, spaces, line breaks, hyphens', () => {
+    const intent = {
+      operation: 'date_time_format',
+      parameters: formatOnlyDateTimeParameters('date'),
+    } as const;
+    for (const [quote, result] of [
+      ['MARCH 5, 2026', 'verified'],
+      ['5 march 2026', 'verified'],
+      ['March 5,\n2026', 'verified'],
+      [' March\u00a05,  2026', 'verified'],
+      ['2026\u201103\u201105', 'verified'],
+      ['MARCH 6, 2026', 'contradicted'],
+      ['March 5, 2026 7', 'not_applicable'],
+      ['March 5, 202\n6', 'not_applicable'],
+      ['March 5\u00b9, 2026', 'not_applicable'],
+      ['2026-3-5', 'not_applicable'],
+    ] as const) {
+      expect([quote, verify(quote, '2026-03-05', intent).result]).toEqual([quote, result]);
+    }
+    const declared = (format: string, quote: string, output: string, locale = 'en-US') =>
+      verify(quote, output, {
+        operation: 'date_time_format',
+        parameters: {
+          kind: 'date',
+          sourceFormats: [format],
+          targetFormat: 'yyyy-MM-dd',
+          locale,
+          zonePolicy: 'civil',
+        },
+      }).result;
+    expect(declared('yyyy年M月d日', '2026年3月\u00b25日', '2026-03-25', 'ja-JP')).toBe(
+      'not_applicable'
+    );
+    expect(declared('MMMM d, yyyy G', 'March 5, 2026 BC', '2026-03-05')).toBe('not_applicable');
+    expect(declared('d  MMMM yyyy', '5  March 2026', '2026-03-05')).toBe('verified');
+    expect(
+      verify('5 MARCH 2026 10:00:00 AMERICA/NEW_YORK', '2026-03-05 10:00:00 America/New_York', {
+        operation: 'date_time_format',
+        parameters: {
+          kind: 'date-time',
+          sourceFormats: ['d MMMM yyyy HH:mm:ss z'],
+          targetFormat: 'yyyy-MM-dd HH:mm:ss z',
+          locale: 'en-US',
+          zonePolicy: 'preserve',
+        },
+      }).result
+    ).toBe('not_applicable');
   });
 
   test('rejects defaulted date components, ambiguous source formats, and DST ambiguity', () => {
@@ -210,6 +260,106 @@ describe('transform validator registry', () => {
     expect(verify('Rent is $8,646', 8646, intent).result).toBe('not_applicable');
   });
 
+  test('reads the sign of a number', () => {
+    const numeric = {
+      operation: 'numeric_format',
+      parameters: {
+        decimalSeparator: '.',
+        groupingSeparator: ',',
+        prefixes: ['$'],
+        suffixes: ['%'],
+        accountingParentheses: true,
+      },
+    } as const;
+    const celsius = {
+      operation: 'quantity_magnitude',
+      parameters: { allowedUnits: { '°C': 'C' }, targetUnit: 'C' },
+    } as const;
+    const metres = {
+      operation: 'unit_conversion',
+      parameters: { sourceUnits: ['cm'], targetUnit: 'm' },
+    } as const;
+    for (const [quote, output, intent, result] of [
+      ['($1,234)', -1234, numeric, 'verified'],
+      ['(-5)', 5, numeric, 'not_applicable'],
+      ['(-5)', -5, numeric, 'not_applicable'],
+      ['($\u22125)', 5, numeric, 'not_applicable'],
+      ['(-$5)', 5, numeric, 'not_applicable'],
+      ['\u22125%', -5, numeric, 'verified'],
+      ['\u22125%', 5, numeric, 'contradicted'],
+      ['-$1,234', -1234, numeric, 'verified'],
+      ['\u2212$1,234', -1234, numeric, 'verified'],
+      ['-$-5', 5, numeric, 'not_applicable'],
+      ['$-$5', -5, numeric, 'not_applicable'],
+      ['- $5', -5, numeric, 'not_applicable'],
+      ['\u22125 °C', -5, celsius, 'verified'],
+      ['\u22125 °C', 5, celsius, 'contradicted'],
+      ['\u2212250 cm', -2.5, metres, 'verified'],
+    ] as const) {
+      expect([quote, output, verify(quote, output, intent).result]).toEqual([
+        quote,
+        output,
+        result,
+      ]);
+    }
+    const declared = {
+      ...numeric,
+      parameters: { ...numeric.parameters, prefixes: ['-', '\u00b9'] },
+    };
+    expect(verify('\u2212-5', -5, declared).result).toBe('not_applicable');
+    expect(verify('-\u00b9\u00b9', -1, declared).result).not.toBe('verified');
+    const formula = {
+      ...numeric,
+      parameters: { ...numeric.parameters, groupingSeparator: ' ', prefixes: ['CO', 'CO2'] },
+    } as const;
+    expect(verify('CO2 500', 500, formula).result).toBe('verified');
+    expect(verify('-CO2 500', -2500, formula).result).toBe('not_applicable');
+  });
+
+  test('gives no verdict, and does not throw, for a format or locale that cannot be used', () => {
+    const dateTime = (
+      sourceFormats: string[],
+      targetFormat = 'yyyy-MM-dd HH:mm:ss',
+      locale = 'en-US'
+    ) =>
+      ({
+        operation: 'date_time_format',
+        parameters: { kind: 'date-time', sourceFormats, targetFormat, locale, zonePolicy: 'civil' },
+      }) as const;
+    const mixed = 'yyyy-MM-dd HH:mm:ss a';
+    const plain = 'yyyy-MM-dd HH:mm:ss';
+    const quote = '2026-03-05 14:30:00';
+    // Luxon throws on 24-hour time with AM/PM, but only once a quote matches.
+    expect(verify(`${quote} PM`, quote, dateTime([mixed])).result).toBe('not_applicable');
+    expect(verify(quote, `${quote} PM`, dateTime([plain], mixed)).result).toBe('not_applicable');
+    expect(verify(quote, quote, dateTime([mixed, plain])).result).toBe('verified');
+    const ambiguous = dateTime(['dd/MM/yyyy HH:mm:ss a', 'MM/dd/yyyy hh:mm:ss a']);
+    expect(verify('03/05/2026 02:30:00 PM', '2026-03-05 14:30:00', ambiguous).result).toBe(
+      'not_applicable'
+    );
+    expect(verify(quote, quote, dateTime([plain], plain, 'en_US')).result).toBe('not_applicable');
+
+    const text = (operations: Array<'trim' | 'lowercase'>) =>
+      ({ operation: 'text_normalization', parameters: { operations, locale: 'en_US' } }) as const;
+    expect(verify('ABC', 'abc', text(['lowercase'])).result).toBe('not_applicable');
+    expect(verify(' abc', 'abc', text(['trim'])).result).toBe('verified');
+  });
+
+  test('confirms nothing with a format that Luxon reads as something else', () => {
+    const time = (output: string, sourceFormats: string[], targetFormat = 'HH:mm:ss') =>
+      verify('14:30:05', output, {
+        operation: 'date_time_format',
+        parameters: { kind: 'time', sourceFormats, targetFormat, zonePolicy: 'civil' },
+      }).result;
+    // "kk" is the year of the ISO week, so the hour is lost and becomes 00.
+    expect(time('00:30:05', ['kk:mm:ss'])).toBe('not_applicable');
+    expect(time('14:30:05', ['kk:mm:ss'], 'kk:mm:ss')).toBe('not_applicable');
+    // Without this contradiction, a value that stands in the text as it is could pass.
+    expect(time('14:30:05', ['HH:mm:ss'], 'kk:mm:ss')).toBe('contradicted');
+    // A format that does not match the quote changes nothing.
+    expect(time('14:30:05', ['kk:mm:ss a', 'HH:mm:ss'])).toBe('verified');
+  });
+
   test('distinguishes magnitude stripping from exact unit conversion', () => {
     expect(
       verify('5 month(s)', 5, {
@@ -278,6 +428,266 @@ describe('transform validator registry', () => {
     } as const;
     expect(verify('Invoice total EUR 12', 'EUR', intent).result).toBe('verified');
     expect(verify('Invoice total EUR 12', 'USD', intent).result).toBe('contradicted');
+  });
+
+  test('finds currency codes beside a number and not in ordinary words', () => {
+    const intent = {
+      operation: 'currency_code',
+      parameters: {
+        acceptedCodes: ['USD', 'CAD', 'TRY'],
+        aliases: {},
+        symbolMap: { $: 'USD' },
+      },
+    } as const;
+    for (const [quote, output, result] of [
+      ['All prices in USD', 'USD', 'verified'],
+      ['Top up 5 USD', 'USD', 'verified'],
+      ['Try it for 5', 'TRY', 'not_applicable'],
+      ['500 TRY', 'TRY', 'verified'],
+      ['TRY 500', 'TRY', 'verified'],
+      ['500 try', 'TRY', 'verified'],
+      ['try 500', 'TRY', 'verified'],
+      ['Cop $5,000', 'USD', 'not_applicable'],
+      ['$5 (try)', 'USD', 'not_applicable'],
+      ['$5,000* cop per unit', 'USD', 'not_applicable'],
+      ['12cup tin $20', 'USD', 'verified'],
+      ['5 USD or 500 try', 'USD', 'not_applicable'],
+      ['usd 5', 'USD', 'verified'],
+      ['USD1,500.00', 'USD', 'verified'],
+      ['500USD', 'USD', 'verified'],
+      ['500USD', 'CAD', 'contradicted'],
+      ['$5 (CAD5)', 'USD', 'not_applicable'],
+      ['A5CAD3', 'CAD', 'not_applicable'],
+      ['CAD5X', 'CAD', 'not_applicable'],
+      ['12CAD34', 'CAD', 'not_applicable'],
+      ['5 USD¹', 'USD', 'verified'],
+      ['5 USD, 250¹ All prices net', 'USD', 'verified'],
+    ] as const) {
+      expect([quote, verify(quote, output, intent).result]).toEqual([quote, result]);
+    }
+    const dollarAlias = { ...intent.parameters, aliases: { $: 'USD' }, symbolMap: {} };
+    expect(verify('Cop m/cte $ 5.000', 'USD', { ...intent, parameters: dollarAlias }).result).toBe(
+      'not_applicable'
+    );
+  });
+
+  test('matches declared units, affixes and aliases however Unicode spells them', () => {
+    const units = (allowedUnits: Record<string, string>, targetUnit: string) =>
+      ({ operation: 'quantity_magnitude', parameters: { allowedUnits, targetUnit } }) as const;
+    const numeric = (parameters: Record<string, unknown>) =>
+      TransformIntentSchema.parse({ operation: 'numeric_format', parameters });
+
+    expect(verify('85 m²', 85, units({ 'm²': 'sqm' }, 'sqm')).result).toBe('verified');
+    expect(verify('85 m2', 85, units({ 'm²': 'sqm' }, 'sqm')).result).toBe('verified');
+    expect(verify('86 m²', 85, units({ 'm²': 'sqm' }, 'sqm')).result).toBe('contradicted');
+    // Micro sign in the document, Greek mu in the policy, and the other way round.
+    expect(verify('5 \u00b5g', 5, units({ '\u03bcg': 'ug' }, 'ug')).result).toBe('verified');
+    expect(verify('5 \u03bcg', 5, units({ '\u00b5g': 'ug' }, 'ug')).result).toBe('verified');
+    expect(verify('85 m²', 85, numeric({ suffixes: ['m²'] })).result).toBe('verified');
+    for (const space of [' ', '\u00a0', '\u202f']) {
+      expect(
+        verify(
+          `1${space}234,56`,
+          1234.56,
+          numeric({ decimalSeparator: ',', groupingSeparator: '\u00a0' })
+        ).result
+      ).toBe('verified');
+    }
+    expect(
+      verify('m²', 'sqm', {
+        operation: 'enum_alias',
+        parameters: { aliases: { 'm²': 'sqm' }, caseSensitive: true },
+      }).result
+    ).toBe('verified');
+    expect(
+      verify('₨ 500', 'INR', {
+        operation: 'currency_code',
+        parameters: { acceptedCodes: ['INR'], aliases: {}, symbolMap: { '₨': 'INR' } },
+      }).result
+    ).toBe('verified');
+  });
+
+  test('normalizing declared text never turns it into digits or drops its spaces', () => {
+    const numeric = (parameters: Record<string, unknown>) =>
+      TransformIntentSchema.parse({ operation: 'numeric_format', parameters });
+    const footnotes = numeric({ suffixes: ['¹', '¹m'], groupingSeparator: ',' });
+    expect(verify('85¹', 85, footnotes).result).toBe('verified');
+    expect(verify('851', 85, footnotes).result).toBe('contradicted');
+    expect(verify('851', 851, footnotes).result).toBe('verified');
+    expect(verify('1,231', 1231, footnotes).result).toBe('verified');
+    expect(verify('851m', 85, footnotes).result).toBe('not_applicable');
+    const spaced = numeric({ prefixes: ['¹ '], suffixes: [' ¹', '．5'], groupingSeparator: ' ' });
+    expect(verify('1 234', 234, spaced).result).toBe('contradicted');
+    expect(verify('1 234', 1234, spaced).result).toBe('verified');
+    expect(verify('85 1', 85, spaced).result).toBe('not_applicable');
+    expect(verify('8.5', 8, spaced).result).toBe('contradicted');
+    expect(verify('（5）', -5, numeric({ accountingParentheses: true })).result).toBe('verified');
+    expect(verify('-5', 5, numeric({ prefixes: ['- '] })).result).toBe('contradicted');
+    expect(verify('1200', 12, numeric({ suffixes: [' 00'] })).result).toBe('contradicted');
+    expect(verify('㎏ 5', 5, numeric({ prefixes: ['kg'] })).result).toBe('verified');
+    expect(verify('kg 5', 5, numeric({ prefixes: ['㎏'] })).result).toBe('verified');
+
+    const footnoteUnit = {
+      operation: 'quantity_magnitude',
+      parameters: { allowedUnits: { '¹': 'note', '10^9/L': 'cells' }, targetUnit: 'note' },
+    } as const;
+    expect(verify('851', 85, footnoteUnit).result).toBe('not_applicable');
+    expect(verify('85¹', 85, footnoteUnit).result).toBe('verified');
+    expect(verify('5 1', 5, footnoteUnit).result).toBe('not_applicable');
+    expect(verify('５¹', 5, footnoteUnit).result).toBe('verified');
+    expect(
+      verify('102', 'hundred', {
+        operation: 'enum_alias',
+        parameters: { aliases: { '10²': 'hundred' }, caseSensitive: true },
+      }).result
+    ).toBe('not_applicable');
+    expect(verify('5 10^9/L', 5, footnoteUnit).result).toBe('contradicted');
+
+    const currency = (symbolMap: Record<string, string>, aliases = {}) =>
+      TransformIntentSchema.parse({
+        operation: 'currency_code',
+        parameters: { acceptedCodes: ['ZAR', 'JPY', 'CNY', 'INR'], aliases, symbolMap },
+      });
+    expect(verify('Ref 100', 'ZAR', currency({ 'R ': 'ZAR' })).result).toBe('not_applicable');
+    expect(verify('1 000', 'ZAR', currency({ '\u00a0': 'ZAR' })).result).toBe('not_applicable');
+    expect(verify('500 ₨', 'INR', currency({}, { '₨': 'INR' })).result).toBe('verified');
+    expect(verify('100', 'ZAR', currency({ '¹': 'ZAR' })).result).toBe('not_applicable');
+    expect(verify('Rsm fee 500', 'INR', currency({ '₨': 'INR' })).result).toBe('not_applicable');
+    const yen = currency({ '￥': 'JPY', '¥': 'CNY' });
+    expect(verify('¥5', 'CNY', yen).result).toBe('verified');
+    expect(verify('¥5', 'JPY', yen).result).toBe('contradicted');
+    expect(verify('￥5', 'JPY', yen).result).toBe('verified');
+    const rupee = currency({ '₨': 'INR', ʀs: 'ZAR', Ｒs: 'JPY' });
+    expect(verify('Rs 5', 'INR', rupee).result).toBe('not_applicable');
+    expect(verify('￥5 or ¥5', 'JPY', yen).result).toBe('not_applicable');
+  });
+
+  test('a footnote mark is not read as a digit of the number beside it', () => {
+    const numeric = (parameters: Record<string, unknown> = {}) =>
+      TransformIntentSchema.parse({
+        operation: 'numeric_format',
+        parameters: { decimalSeparator: '.', groupingSeparator: ' ', ...parameters },
+      });
+    for (const [quote, wrong] of [
+      ['5¹', 51],
+      ['5.¹', 5.1],
+      ['5．¹', 5.1],
+      ['5 ¹²³', 5123],
+      ['¹250', 1250],
+      ['¹ 250', 1250],
+    ] as const) {
+      expect(verify(quote, wrong, numeric()).result).toBe('not_applicable');
+    }
+    expect(verify('5¹', 5, numeric()).result).toBe('not_applicable');
+    expect(verify('5¹', 5, numeric({ suffixes: ['¹'] })).result).toBe('verified');
+    expect(verify('¹250', 250, numeric({ prefixes: ['¹'] })).result).toBe('verified');
+    expect(verify('−5', 5, numeric({ prefixes: ['⁻'] })).result).toBe('contradicted');
+    expect(verify('①', 1, numeric()).result).toBe('verified');
+
+    const quantity = (allowedUnits: Record<string, string>) =>
+      ({ operation: 'quantity_magnitude', parameters: { allowedUnits, targetUnit: 'u' } }) as const;
+    expect(verify('85¹ m²', 851, quantity({ 'm²': 'u' })).result).toBe('not_applicable');
+    expect(verify('85¹ m²', 85, quantity({ 'm²': 'u' })).result).toBe('not_applicable');
+    expect(verify('5 103 kg', 5, quantity({ '10³ kg': 'u' })).result).toBe('not_applicable');
+    // The micro sign and the Greek letter mu are the same unit.
+    expect(verify('5 10³/\u00b5L', 5, quantity({ '10³/\u03bcL': 'u' })).result).toBe('verified');
+    expect(
+      verify('5¹ kg', 51000, {
+        operation: 'unit_conversion',
+        parameters: { sourceUnits: ['kg'], targetUnit: 'g' },
+      }).result
+    ).toBe('not_applicable');
+
+    const grade = (aliases: Record<string, string>) =>
+      ({ operation: 'enum_alias', parameters: { aliases, caseSensitive: true } }) as const;
+    expect(verify('Type 11', 'one', grade({ 'Type 1¹': 'one' })).result).toBe('not_applicable');
+    expect(verify('Type 1¹', 'eleven', grade({ 'Type 11': 'eleven' })).result).toBe(
+      'not_applicable'
+    );
+    expect(verify('CO₂ 5', 'co2', grade({ 'CO2 5': 'co2' })).result).toBe('verified');
+    expect(verify('Ca(OH)₂ 95 %', 'lime', grade({ 'Ca(OH)2 95 %': 'lime' })).result).toBe(
+      'verified'
+    );
+
+    // "¹All" is a footnote, not the currency code ALL.
+    expect(
+      verify('EUR 250 ¹All prices net', 'EUR', {
+        operation: 'currency_code',
+        parameters: { acceptedCodes: ['EUR', 'ALL'], aliases: {}, symbolMap: {} },
+      }).result
+    ).toBe('verified');
+  });
+
+  test('numbers are read with the declared separators', () => {
+    const plans = (separators: Record<string, unknown>) => [
+      {
+        operation: 'quantity_magnitude',
+        parameters: { allowedUnits: { kg: 'kg' }, targetUnit: 'kg', ...separators },
+      },
+      {
+        operation: 'unit_conversion',
+        parameters: { sourceUnits: ['kg'], targetUnit: 'kg', ...separators },
+      },
+      { operation: 'numeric_format', parameters: { suffixes: ['kg'], ...separators } },
+    ];
+    const german = { decimalSeparator: ',', groupingSeparator: '.' };
+    const english = { groupingSeparator: ',' };
+    const spaced = { decimalSeparator: ',', groupingSeparator: '\u00a0' };
+    for (const [separators, quote, output, result] of [
+      [german, '1.500 kg', 1500, 'verified'],
+      [german, '1.500 kg', 1.5, 'contradicted'],
+      [german, '-1.234.567,25kg', -1234567.25, 'verified'],
+      [german, '12,5 kg', 12.5, 'verified'],
+      [german, '1.50 kg', 1.5, 'not_applicable'],
+      [german, '0.500 kg', 500, 'not_applicable'],
+      [german, '0,500 kg', 0.5, 'verified'],
+      [english, '1,500 kg', 1500, 'verified'],
+      [english, '1,500 kg', 500, 'contradicted'],
+      [english, '1,5000 kg', 15000, 'not_applicable'],
+      [spaced, '1 500,5 kg', 1500.5, 'verified'],
+      [spaced, '1\u00a0500 kg', 1500, 'verified'],
+      [spaced, '1\u202f500 kg', 1500, 'verified'],
+      [{ decimalSeparator: ',' }, '1.500 kg', 1.5, 'not_applicable'],
+      [{}, '1.500 kg', 1.5, 'verified'],
+      [{}, '1,500 kg', 1500, 'not_applicable'],
+    ] as const) {
+      for (const plan of plans(separators)) {
+        expect([
+          plan.operation,
+          quote,
+          output,
+          verify(quote, output, TransformIntentSchema.parse(plan)).result,
+        ]).toEqual([plan.operation, quote, output, result]);
+      }
+    }
+    for (const plan of plans({ groupingSeparator: '.' })) {
+      expect(TransformIntentSchema.safeParse(plan).success).toBe(false);
+    }
+  });
+
+  test('prefers the closest declared spelling and never guesses between equals', () => {
+    const power = (targetUnit: string) =>
+      ({
+        operation: 'quantity_magnitude',
+        parameters: { allowedUnits: { MW: 'MW', mW: 'mW' }, targetUnit },
+      }) as const;
+    expect(verify('5 mW', 5, power('mW')).result).toBe('verified');
+    expect(verify('5 mW', 5, power('MW')).result).toBe('contradicted');
+    expect(verify('5 mw', 5, power('MW')).result).toBe('not_applicable');
+
+    const areas = {
+      operation: 'quantity_magnitude',
+      parameters: { allowedUnits: { 'm²': 'square', m2: 'model' }, targetUnit: 'square' },
+    } as const;
+    expect(verify('5 m²', 5, areas).result).toBe('verified');
+    expect(verify('5 m2', 5, areas).result).toBe('contradicted');
+
+    const sizes = {
+      operation: 'enum_alias',
+      parameters: { aliases: { M: 'medium', m: 'metre' }, caseSensitive: false },
+    } as const;
+    expect(verify('m', 'metre', sizes).result).toBe('verified');
+    expect(verify('m', 'medium', sizes).result).toBe('contradicted');
   });
 
   test('applies only trusted aliases and enumerated normalization operations', () => {
@@ -521,6 +931,140 @@ describe('transform validator registry', () => {
       matchedSourceFormat: 'd MMMM yyyy',
       canonical: '2025-05-20',
     });
+  });
+
+  test('does not confirm a time whose target format drops AM/PM', () => {
+    const time = (quote: string, output: string, targetFormat: string) =>
+      verify(quote, output, {
+        operation: 'date_time_format',
+        parameters: {
+          kind: 'date-time',
+          sourceFormats: ['yyyy-MM-dd HH:mm:ss'],
+          targetFormat,
+          zonePolicy: 'civil',
+        },
+      }).result;
+    const twelveHours = 'yyyy-MM-dd hh:mm:ss';
+    expect(time('2026-03-05 14:30:00', '2026-03-05 02:30:00', twelveHours)).toBe('contradicted');
+    expect(time('2026-03-05 02:30:00', '2026-03-05 02:30:00', twelveHours)).toBe('verified');
+    expect(time('2026-03-05 14:30:00', '2026-03-05 02:30:00 PM', `${twelveHours} a`)).toBe(
+      'verified'
+    );
+  });
+
+  test('reads AM and PM however the document writes them', () => {
+    const time = (quote: string, output: string, locale = 'en-US', format = 'h:mm:ss a') =>
+      verify(quote, output, {
+        operation: 'date_time_format',
+        parameters: {
+          kind: 'time',
+          sourceFormats: [format],
+          targetFormat: 'HH:mm:ss',
+          locale,
+          zonePolicy: 'civil',
+        },
+      }).result;
+    for (const spelling of ['PM', 'pm', 'p.m.', 'P.M.', 'p. m.', 'p.m']) {
+      for (const locale of ['en-US', 'en-CA', 'es-ES']) {
+        expect(time(`2:30:00 ${spelling}`, '14:30:00', locale)).toBe('verified');
+        expect(time(`2:30:00 ${spelling}`, '02:30:00', locale)).toBe('contradicted');
+      }
+    }
+    expect(time('12:30:00 a.m.', '00:30:00')).toBe('verified');
+    // The space before it does not matter either.
+    expect(time('2:30:00PM', '14:30:00')).toBe('verified');
+    expect(time('2:30:00p.m.', '02:30:00')).toBe('contradicted');
+    expect(time('2:30:00 PM', '14:30:00', 'en-US', 'h:mm:ssa')).toBe('verified');
+    // Quoted text in a format is not AM or PM, so it must match as it stands.
+    expect(time('02:30:00 p.m.', '02:30:00', 'en-US', "HH:mm:ss 'PM'")).toBe('not_applicable');
+    // Other letters and other languages are not AM or PM.
+    expect(time('2:30:00 p.m.x', '14:30:00')).toBe('not_applicable');
+    expect(time('2:30:00 p.d.', '14:30:00')).toBe('not_applicable');
+    expect(time('2:30:00 p.m.', '14:30:00', 'sq-AL')).toBe('not_applicable');
+  });
+
+  test('reads "Z" as the offset +00:00', () => {
+    const time = (quote: string, output: string, format = 'HH:mm:ssZZ', target = format) =>
+      verify(quote, output, {
+        operation: 'date_time_format',
+        parameters: {
+          kind: 'time',
+          sourceFormats: [format],
+          targetFormat: target,
+          zonePolicy: 'preserve',
+        },
+      }).result;
+    expect(time('02:30:00Z', '02:30:00+00:00')).toBe('verified');
+    expect(time('02:30:00Z', '02:30:00Z')).toBe('verified');
+    expect(time('02:30:00z', '02:30:00Z')).toBe('verified');
+    expect(time('02:30:00+00:00', '02:30:00Z')).toBe('verified');
+    expect(time('02:30:00 Z', '02:30:00Z', 'HH:mm:ss ZZ', 'HH:mm:ssZZ')).toBe('verified');
+    expect(time('02:30:00Z', '02:30:00+0000', 'HH:mm:ssZ', 'HH:mm:ssZZZ')).toBe('verified');
+
+    expect(time('02:30:00Z', '02:30:00')).toBe('contradicted');
+    expect(time('02:30:00Z', '02:30:00+02:00')).toBe('contradicted');
+    expect(time('02:30:00+02:00', '02:30:00Z')).toBe('contradicted');
+    expect(time('02:30:00Z', '03:30:00Z')).toBe('contradicted');
+    const twelve = 'h:mm:ss a ZZ';
+    expect(time('2:30:00 PM Z', '14:30:00Z', twelve, 'HH:mm:ssZZ')).toBe('verified');
+    expect(time('2:30:00 PM Z', '02:30:00Z', twelve, 'HH:mm:ssZZ')).toBe('contradicted');
+    // In Slovak or Polish "z" is a word: "14:30:00 z Bratislavy" is a train from Bratislava.
+    expect(time('14:30:00 z', '14:30:00Z', 'HH:mm:ss ZZ', 'HH:mm:ssZZ')).toBe('not_applicable');
+    // Only a "Z" that ends the time is an offset, and only if the format has one.
+    expect(time('02:30:00Zulu', '02:30:00Z')).toBe('not_applicable');
+    expect(time('02:30:00Z', '02:30:00', 'HH:mm:ss')).toBe('not_applicable');
+
+    for (const [quote, output] of [
+      ['2026-01-05T02:30:00Z', '2026-01-05T02:30:00Z'],
+      ['2026-01-05T02:30:00Z', '2026-01-05T02:30:00+00:00'],
+    ] as const) {
+      const parameters = formatOnlyDateTimeParameters('date-time');
+      expect(verify(quote, output, { operation: 'date_time_format', parameters }).result).toBe(
+        'verified'
+      );
+    }
+  });
+
+  test('gives no verdict when the source format leaves the time open', () => {
+    const check = (quote: string, output: string, sourceFormats: string[], targetFormat: string) =>
+      verify(quote, output, {
+        operation: 'date_time_format',
+        parameters: { kind: 'time', sourceFormats, targetFormat, zonePolicy: 'civil' },
+      });
+    const time = (...input: Parameters<typeof check>) => check(...input).result;
+    const open = 'hh:mm:ss';
+    const full = 'HH:mm:ss';
+    // The quote does not say morning or afternoon.
+    expect(time('02:30:00', '02:30:00 AM', [open], 'hh:mm:ss a')).toBe('not_applicable');
+    expect(time('02:30:00', '02:30:00 PM', [open], 'hh:mm:ss a')).toBe('not_applicable');
+    expect(time('02:30:00', '02:30:00', [open], full)).toBe('not_applicable');
+    // Reviewers are told why: the quote was read in full, but it is ambiguous.
+    expect(check('02:30:00', '02:30:00 AM', [open], 'hh:mm:ss a').proof.checks).toMatchObject({
+      fullSourceConsumed: true,
+      unambiguous: false,
+    });
+    expect(time('02:30:00', '02:30:00', [full, open], full)).toBe('not_applicable');
+    expect(time('02:30:00', '02:30:00', [open], open)).toBe('verified');
+    expect(time('02:30:00 PM', '14:30:00', ['hh:mm:ss a'], full)).toBe('verified');
+    expect(time('14:30:00', '14:30:00', [full, open], full)).toBe('verified');
+
+    // Luxon reads "S" as whole milliseconds, so ".5" would be 5 ms.
+    const digits = 'HH:mm:ss.SSS';
+    const bare = 'HH:mm:ss.S';
+    expect(time('02:30:00.5', '02:30:00.005', [bare], digits)).toBe('not_applicable');
+    expect(time('02:30:00.005', '02:30:00.5', [digits], bare)).toBe('not_applicable');
+    expect(time('02:30:00.500', '02:30:00.500', [bare], digits)).toBe('verified');
+    expect(time('02:30:00.5', '02:30:00.5', [bare], bare)).toBe('verified');
+    expect(time('02:30:00.005', '02:30:00.005', [digits], digits)).toBe('verified');
+  });
+
+  test('gives no verdict for a unit named like an object member', () => {
+    expect(
+      verify('5 constructor', 5, {
+        operation: 'unit_conversion',
+        parameters: { sourceUnits: ['constructor'], targetUnit: 'constructor' },
+      }).result
+    ).toBe('not_applicable');
   });
 
   test('parses historical proofs strictly and rejects hostile docs hrefs', () => {

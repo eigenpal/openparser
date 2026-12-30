@@ -182,4 +182,34 @@ describe('createHttpMistralOcrClient', () => {
       message: 'Mistral OCR request failed HTTP 400: Invalid model: mistral-ocr-4-0',
     });
   });
+
+  test.each(['timeout', 'cancellation'])(
+    'a %s also ends an answer that stalls after its headers',
+    async (reason) => {
+      const cancel = new AbortController();
+      const client = createHttpMistralOcrClient({
+        apiKey: 'test-key',
+        timeoutMs: reason === 'timeout' ? 20 : 60_000,
+        fetchImpl: async () =>
+          new Response(
+            new ReadableStream({
+              start: (body) => body.enqueue(new TextEncoder().encode('{"pages":[')),
+            })
+          ),
+      });
+      const work = client.parse({
+        bytes: tinyPngBytes(),
+        mediaType: 'image/png',
+        documentId: 'doc-1',
+        model: 'mistral-ocr-4-0',
+        signal: cancel.signal,
+      });
+      if (reason === 'cancellation') setTimeout(() => cancel.abort(), 20);
+      await expect(work).rejects.toMatchObject({
+        name: 'MistralOcrError',
+        message: expect.stringContaining(reason === 'timeout' ? 'timed out' : 'aborted'),
+      });
+    },
+    2_000
+  );
 });

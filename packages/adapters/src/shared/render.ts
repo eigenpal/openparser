@@ -137,9 +137,9 @@ function renderElement(
       return `${delimiter}${element.value}${delimiter}`;
     }
     case 'key_value':
-      return `**${escapeMarkdownText(element.key.text)}:** ${element.value.text}`;
+      return renderLabelled(element.key.text, element.value.text);
     case 'query_answer':
-      return `**${escapeMarkdownText(element.query.text)}:** ${element.answer?.text ?? ''}`;
+      return renderLabelled(element.query.text, element.answer?.text ?? '');
     case 'section': {
       const title = element.title?.trim() ? `## ${element.title}` : '';
       const childAncestors = new Set(ancestors).add(element.id);
@@ -168,6 +168,13 @@ function renderElement(
     case 'other':
       return element.text ?? `[${element.label}]`;
   }
+}
+
+/** A form field or a query with its value. Labels often end with a colon or a question mark. */
+function renderLabelled(label: string, value: string): string {
+  const name = label.trim();
+  if (!name) return value;
+  return `**${escapeMarkdownText(name)}${/[:?]$/.test(name) ? '' : ':'}** ${value}`.trimEnd();
 }
 
 function escapeMarkdownLabel(value: string): string {

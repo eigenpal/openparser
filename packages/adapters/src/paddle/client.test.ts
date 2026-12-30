@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDict, PDFDocument, PDFName } from 'pdf-lib';
 import {
   countLayoutRegions,
   createHttpHpsClient,
@@ -124,6 +124,54 @@ describe('Paddle HPS HTTP client', () => {
     });
     expect(canonical.pages[0]).toMatchObject({ width: 612, height: 792, unit: 'point' });
     expect(canonical.pages[1]).toMatchObject({ width: 1224, height: 1584, unit: 'pixel' });
+  });
+
+  test('keeps the layers a PDF hides hidden in each chunk', async () => {
+    const source = await PDFDocument.create();
+    const layer = source.context.register(source.context.obj({ Type: 'OCG', Name: 'Draft' }));
+    for (let index = 0; index < 2; index++) {
+      const { Resources } = source.addPage([612, 792]).node.normalizedEntries();
+      Resources.set(PDFName.of('Properties'), source.context.obj({ Draft: layer }));
+    }
+    source.catalog.set(
+      PDFName.of('OCProperties'),
+      source.context.obj({ OCGs: [layer], D: { OFF: [layer] } })
+    );
+    let chunks = 0;
+    const client = createHttpHpsClient({
+      baseUrl: 'http://paddle.internal:8080',
+      pdfChunkPages: 1,
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as { file: string };
+        const chunk = await PDFDocument.load(Buffer.from(body.file, 'base64'));
+        const used = chunk
+          .getPage(0)
+          .node.Resources()!
+          .lookup(PDFName.of('Properties'), PDFDict)
+          .get(PDFName.of('Draft'));
+        const layers = chunk.catalog.lookup(PDFName.of('OCProperties'), PDFDict);
+        // The very layer the page uses has to be the one that is off.
+        expect(String(layers.get(PDFName.of('OCGs')))).toBe(`[ ${used} ]`);
+        expect(String(layers.lookup(PDFName.of('D'), PDFDict).get(PDFName.of('OFF')))).toBe(
+          `[ ${used} ]`
+        );
+        chunks++;
+        return Response.json({
+          errorCode: 0,
+          result: {
+            layoutParsingResults: [
+              { prunedResult: { width: 612, height: 792, parsing_res_list: [] } },
+            ],
+          },
+        });
+      },
+    });
+    await client.parse({
+      content: await source.save(),
+      mediaType: 'application/pdf',
+      documentId: 'layers',
+    });
+    expect(chunks).toBe(2);
   });
 
   test('chunks large PDFs without imposing a document page limit', async () => {

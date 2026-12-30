@@ -180,42 +180,78 @@ describe('runGroundedExtraction', () => {
     expect(result.attempts.map((attempt) => attempt.status)).toEqual(['failed', 'succeeded']);
   });
 
-  test('distinguishes placeholders from explicit nulls inside referenced union branches', async () => {
-    const result = await runGroundedExtraction({
-      schema: {
-        type: 'object',
-        properties: {
-          missing: { $ref: '#/$defs/Party' },
-          nullable: { $ref: '#/$defs/Note' },
-          party: {
-            anyOf: [{ $ref: '#/$defs/Party' }, { type: 'null' }],
-          },
-        },
-        $defs: {
-          Note: { type: ['string', 'null'] },
-          Party: {
-            type: 'object',
-            properties: {
-              name: { type: 'string' },
-              address: { type: 'string' },
-              note: { $ref: '#/$defs/Note' },
+  test.each(['none', 'field'] as const)(
+    'distinguishes placeholders from explicit nulls inside referenced union branches with grounding %s',
+    async (grounding) => {
+      const values = {
+        missing: null,
+        nullable: null,
+        party: { name: 'Acme', address: null, note: null },
+      };
+      const fields = [{ path: 'party.name', source_ids: ['e0'] }];
+      const result = await runGroundedExtraction({
+        grounding,
+        schema: {
+          type: 'object',
+          properties: {
+            missing: { $ref: '#/$defs/Party' },
+            nullable: { $ref: '#/$defs/Note' },
+            party: {
+              anyOf: [{ $ref: '#/$defs/Party' }, { type: 'null' }],
             },
-            required: ['name'],
+          },
+          $defs: {
+            Note: { type: ['string', 'null'] },
+            Party: {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                address: { type: 'string' },
+                note: { $ref: '#/$defs/Note' },
+              },
+              required: ['name'],
+            },
           },
         },
-      },
-      parsedDocument: DOC,
-      repairAttempts: 0,
-      complete: async () => ({
-        content: jsonContent({
-          missing: null,
-          nullable: null,
-          party: { name: 'Acme', address: null, note: null },
+        parsedDocument: DOC,
+        repairAttempts: 0,
+        complete: async () => ({
+          content: jsonContent(grounding === 'field' ? { values, fields } : values),
         }),
-      }),
-    });
-    expect(result.output).toEqual({ nullable: null, party: { name: 'Acme', note: null } });
-  });
+      });
+      expect(result.output).toEqual({ nullable: null, party: { name: 'Acme', note: null } });
+      if (grounding === 'none') return;
+      const cited = result.grounding?.fields.find((field) => field.path === 'party.name');
+      expect(cited?.citations.map((citation) => citation.element_id)).toEqual(['e0']);
+    }
+  );
+
+  test.each(['none', 'field'] as const)(
+    'fits optional fields with a null default into the provider union budget with grounding %s',
+    async (grounding) => {
+      const text = (i: number) => [
+        `f${i}`,
+        { anyOf: [{ type: 'string' }, { type: 'null' }], default: null },
+      ];
+      const result = await runGroundedExtraction({
+        schema: {
+          type: 'object',
+          properties: Object.fromEntries(Array.from({ length: 20 }, (_, i) => text(i))),
+        },
+        grounding,
+        parsedDocument: DOC,
+        repairAttempts: 0,
+        llmModel: 'anthropic/claude-sonnet-5.5',
+        complete: async ({ schema }) => {
+          expect(anthropicSchemaCounts(schema)).toEqual({ unions: 16, optional: 4 });
+          const wire = grounding === 'field' ? (schema.properties as any).values : schema;
+          const values = providerOmits(nulls('f', 20), wire);
+          return { content: jsonContent(grounding === 'field' ? { values, fields: [] } : values) };
+        },
+      });
+      expect(result.output).toEqual(nulls('f', 20));
+    }
+  );
 
   test('preserves true nulls and removes placeholders after fitting the provider union budget', async () => {
     const fields = Object.fromEntries(

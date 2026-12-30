@@ -199,8 +199,39 @@ function locationCitation(
   };
 }
 
+/**
+ * A form field and an answer have a location for each of their two parts. Cite the page of the value,
+ * with a box around both parts there.
+ */
+function valueCitation(element: DocumentElement): Omit<ExtractionCitation, 'granularity'> | null {
+  const value =
+    element.kind === 'key_value'
+      ? element.value
+      : element.kind === 'query_answer'
+        ? element.answer
+        : null;
+  const pageNumber = value?.locations[0]?.page_number;
+  const index = element.locations.findIndex((location) => location.page_number === pageNumber);
+  const base = index < 0 ? null : locationCitation(element, index);
+  if (!base) return null;
+  const boxes = element.locations
+    .filter((location) => location.page_number === pageNumber)
+    .map((location) => location.bbox);
+  if (boxes.length < 2) return base;
+  const { polygon: _, ...withoutPolygon } = base;
+  return {
+    ...withoutPolygon,
+    bbox: {
+      left: Math.min(...boxes.map((box) => box.left)),
+      top: Math.min(...boxes.map((box) => box.top)),
+      right: Math.max(...boxes.map((box) => box.right)),
+      bottom: Math.max(...boxes.map((box) => box.bottom)),
+    },
+  };
+}
+
 function elementCitation(element: DocumentElement): ExtractionCitation | null {
-  const base = locationCitation(element);
+  const base = valueCitation(element) ?? locationCitation(element);
   if (!base) return null;
   return { ...base, granularity: 'element' };
 }

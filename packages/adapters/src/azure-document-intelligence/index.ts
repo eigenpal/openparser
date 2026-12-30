@@ -16,6 +16,7 @@ export {
   type HttpAzureDiClientOptions,
 } from './client';
 export {
+  createAzureContentReader,
   mapAzureDocumentIntelligenceToParsedDocument,
   type AzureDocumentIntelligenceAnalyzeResult,
   type MapAzureDocumentIntelligenceInput,

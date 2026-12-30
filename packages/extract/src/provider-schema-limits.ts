@@ -115,7 +115,13 @@ function withinLimits(counts: Counts, limits: StructuredOutputSchemaLimits): boo
  * plain two-way `T | null` union we can express as "omit the key".
  */
 function nonNullForm(schema: Record<string, unknown>): Record<string, unknown> | null {
-  if ('const' in schema || 'default' in schema) return null;
+  if ('const' in schema) return null;
+  if ('default' in schema) {
+    // Pydantic writes `default: null` on every optional field. It says the same as leaving the key out.
+    if (schema.default !== null) return null;
+    const { default: _, ...withoutDefault } = schema;
+    return nonNullForm(withoutDefault);
+  }
   if (Array.isArray(schema.type)) {
     if (schema.type.length !== 2 || !schema.type.includes('null')) return null;
     if ('anyOf' in schema || 'oneOf' in schema) return null;
@@ -404,7 +410,7 @@ const DEFINITION_KEYWORDS = ['$defs', 'definitions'];
 
 class NotInlinable extends Error {}
 
-function usesDefinitions(schema: unknown): boolean {
+export function usesDefinitions(schema: unknown): boolean {
   if (!isPlainObject(schema)) return false;
   return (
     '$ref' in schema ||
@@ -445,7 +451,7 @@ function definitionsIn(schema: unknown, out: unknown[] = []): unknown[] {
  * {@link MAX_INLINED_SCHEMA_NODES} nodes or {@link MAX_INLINED_SCHEMA_LENGTH}
  * characters of JSON. Both bounds are checked while copying, so the work stops there.
  */
-function inlineLocalRefs(
+export function inlineLocalRefs(
   root: Record<string, unknown>
 ): { schema: Record<string, unknown>; unreached: unknown[] } | null {
   const reached = new Set<unknown>();

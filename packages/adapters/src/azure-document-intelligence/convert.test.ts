@@ -489,3 +489,263 @@ describe('mapAzureDocumentIntelligenceToParsedDocument document graph', () => {
     expect(growth).toBeLessThan(1.5);
   });
 });
+
+/** A page as Azure Layout returns it: text in figures and cells is also in `paragraphs`. */
+function layoutResult(
+  paragraphs: string[],
+  rest: (at: (index: number) => Record<string, unknown>) => Record<string, unknown>
+) {
+  let content = '';
+  const texts = paragraphs.map((text, index) => {
+    const offset = content.length;
+    content += `${text}\n`;
+    return {
+      content: text,
+      spans: [{ offset, length: text.length }],
+      boundingRegions: [{ pageNumber: 1, polygon: box(index) }],
+    };
+  });
+  return mapAzureDocumentIntelligenceToParsedDocument({
+    documentId: 'doc-layout-order',
+    pageCount: 1,
+    model: 'prebuilt-layout',
+    analyzeResult: {
+      stringIndexType: 'utf16CodeUnit',
+      content,
+      pages: [{ pageNumber: 1, width: 10, height: 100, unit: 'inch' }],
+      paragraphs: texts,
+      ...rest((index) => ({ ...texts[index]!, elements: [`/paragraphs/${index}`] })),
+    },
+  });
+}
+
+function box(y: number) {
+  return [1, y, 5, y, 5, y + 1, 1, y + 1];
+}
+
+describe('Azure layout figures and tables in the Markdown', () => {
+  const region = [{ pageNumber: 1, polygon: box(1) }];
+
+  test('text inside a figure stays, and its caption appears once in its place', () => {
+    const parsed = layoutResult(
+      ['Before', 'IBAN DE00 1234', 'Figure 1: Payment', 'After'],
+      (at) => ({
+        figures: [
+          {
+            boundingRegions: region,
+            elements: ['/paragraphs/1', '/paragraphs/2'],
+            caption: at(2),
+          },
+        ],
+      })
+    );
+    expect(parsed.markdown).toBe(
+      'Before\n\nIBAN DE00 1234\n\n[Figure: Figure 1: Payment]\n\nAfter'
+    );
+  });
+
+  test('text inside a figure without a caption stays', () => {
+    const parsed = layoutResult(['Before', 'IBAN DE00 1234', 'After'], () => ({
+      figures: [{ boundingRegions: region, elements: ['/paragraphs/1'] }],
+    }));
+    expect(parsed.markdown).toBe('Before\n\nIBAN DE00 1234\n\nAfter');
+  });
+
+  test('a table appears once, where it stands on the page', () => {
+    const parsed = layoutResult(['Before', 'Tea', '5 EUR', 'After'], (at) => ({
+      tables: [
+        {
+          rowCount: 1,
+          columnCount: 2,
+          boundingRegions: region,
+          cells: [
+            { rowIndex: 0, columnIndex: 0, ...at(1) },
+            { rowIndex: 0, columnIndex: 1, ...at(2) },
+          ],
+        },
+      ],
+    }));
+    expect(parsed.markdown).toBe(
+      'Before\n\n<table><tr><td>Tea</td><td>5 EUR</td></tr></table>\n\nAfter'
+    );
+  });
+
+  test('a paragraph stays when its table does not show all of it', () => {
+    const table = (extra: Record<string, unknown>, cell: Record<string, unknown>) =>
+      layoutResult(['Before', 'Tea 5 EUR', 'After'], (at) => ({
+        tables: [
+          {
+            rowCount: 1,
+            columnCount: 1,
+            ...extra,
+            cells: [{ rowIndex: 0, columnIndex: 0, ...at(1), ...cell }],
+          },
+        ],
+      })).markdown;
+    // The cell has only a part of the paragraph.
+    expect(table({ boundingRegions: region }, { content: 'Tea' })).toContain('\n\nTea 5 EUR\n\n');
+    // The table is on no page, so no page shows it.
+    expect(table({}, {})).toBe('Before\n\nTea 5 EUR\n\nAfter');
+  });
+
+  test('a table that goes on after a page header comes after that header', () => {
+    const texts = ['Tea', 'Page 2', '5 EUR', 'After'];
+    const content = texts.join('\n');
+    const paragraphs = texts.map((text, index) => ({
+      content: text,
+      spans: [{ offset: content.indexOf(text), length: text.length }],
+      boundingRegions: [{ pageNumber: index === 0 ? 1 : 2, polygon: box(index) }],
+    }));
+    const cell = (index: number, rowIndex: number) => ({
+      ...paragraphs[index],
+      rowIndex,
+      columnIndex: 0,
+      elements: [`/paragraphs/${index}`],
+    });
+    const page = { width: 10, height: 100, unit: 'inch' };
+    const parsed = mapAzureDocumentIntelligenceToParsedDocument({
+      documentId: 'doc-two-page-table',
+      pageCount: 2,
+      analyzeResult: {
+        stringIndexType: 'utf16CodeUnit',
+        content,
+        pages: [
+          { ...page, pageNumber: 1 },
+          { ...page, pageNumber: 2 },
+        ],
+        paragraphs,
+        tables: [
+          {
+            rowCount: 2,
+            columnCount: 1,
+            boundingRegions: [1, 2].map((pageNumber) => ({ pageNumber, polygon: box(0) })),
+            cells: [cell(0, 0), cell(2, 1)],
+          },
+        ],
+      },
+    });
+    const table = '<table><tr><td>Tea</td></tr><tr><td>5 EUR</td></tr></table>';
+    expect(parsed.markdown).toBe([table, 'Page 2', table, 'After'].join('\n\n'));
+  });
+
+  describe('a form field appears once', () => {
+    /** Fields given as the texts of their label and answer, each found after the one before it. */
+    const fields = (content: string, pairs: Array<[string, string?]>, pageNumber = 1) => {
+      let from = 0;
+      const part = (text: string) => {
+        const offset = content.indexOf(text, from);
+        from = offset + text.length;
+        return {
+          content: text,
+          spans: [{ offset, length: text.length }],
+          boundingRegions: [{ pageNumber, polygon: box(0) }],
+        };
+      };
+      return {
+        keyValuePairs: pairs.map(([key, value]) => ({
+          key: part(key),
+          ...(value === undefined ? {} : { value: part(value) }),
+          confidence: 0.9,
+        })),
+      };
+    };
+    const markdown = (texts: string[], pairs: Array<[string, string?]>, pageNumber?: number) =>
+      layoutResult(texts, () => fields(texts.join('\n'), pairs, pageNumber)).markdown;
+
+    test('in place of the paragraphs with its label and its answer', () => {
+      expect(
+        markdown(
+          ['Before', 'Name', 'Ada King', 'City: London', 'After'],
+          [
+            ['Name', 'Ada King'],
+            ['City', 'London'],
+          ]
+        )
+      ).toBe('Before\n\n**Name:** Ada King\n\n**City:** London\n\nAfter');
+    });
+
+    test('inside a paragraph that says more', () => {
+      const text = 'Name Ada King, born in London';
+      expect(markdown([text, 'After'], [['Name', 'Ada King']])).toBe(`${text}\n\nAfter`);
+    });
+
+    test('beside a paragraph with only a part of it and more', () => {
+      expect(markdown(['Name', 'Ada King, engineer'], [['Name', 'Ada King']])).toBe(
+        '**Name:** Ada King\n\nAda King, engineer'
+      );
+    });
+
+    test('in its table', () => {
+      const texts = ['Total', '5 EUR', 'After'];
+      const parsed = layoutResult(texts, (at) => ({
+        ...fields(texts.join('\n'), [['Total', '5 EUR']]),
+        tables: [
+          {
+            rowCount: 1,
+            columnCount: 2,
+            boundingRegions: region,
+            cells: [0, 1].map((index) => ({ rowIndex: 0, columnIndex: index, ...at(index) })),
+          },
+        ],
+      }));
+      expect(parsed.markdown).toBe('<table><tr><td>Total</td><td>5 EUR</td></tr></table>\n\nAfter');
+      expect(parsed.elements.some((element) => element.kind === 'key_value')).toBe(true);
+    });
+
+    test('beside a paragraph that has the answers apart from their labels', () => {
+      const text = 'First Last Ada King';
+      const part = (word: string) => ({
+        content: word,
+        spans: [{ offset: text.indexOf(word), length: word.length }],
+        boundingRegions: region,
+      });
+      const parsed = layoutResult([text], () => ({
+        keyValuePairs: [
+          { key: part('First'), value: part('Ada') },
+          { key: part('Last'), value: part('King') },
+        ],
+      }));
+      expect(parsed.markdown).toBe(`${text}\n\n**First:** Ada\n\n**Last:** King`);
+    });
+
+    test('beside a table whose cells have more than one label or answer', () => {
+      const texts = ['First Last', 'Ada King'];
+      const content = texts.join('\n');
+      const part = (word: string) => ({
+        content: word,
+        spans: [{ offset: content.indexOf(word), length: word.length }],
+        boundingRegions: region,
+      });
+      const parsed = layoutResult(texts, (at) => ({
+        keyValuePairs: [
+          { key: part('First'), value: part('Ada') },
+          { key: part('Last'), value: part('King') },
+        ],
+        tables: [
+          {
+            rowCount: 1,
+            columnCount: 2,
+            boundingRegions: region,
+            cells: [0, 1].map((index) => ({ rowIndex: 0, columnIndex: index, ...at(index) })),
+          },
+        ],
+      }));
+      expect(parsed.markdown).toContain('**First:** Ada\n\n**Last:** King');
+    });
+
+    test('and a heading stays a heading', () => {
+      const parsed = layoutResult(['Payment', 'After'], () => ({
+        ...fields('Payment\nAfter', [['Payment']]),
+        paragraphs: [
+          {
+            role: 'sectionHeading',
+            content: 'Payment',
+            spans: [{ offset: 0, length: 7 }],
+            boundingRegions: region,
+          },
+        ],
+      }));
+      expect(parsed.markdown).toBe('## Payment');
+    });
+  });
+});

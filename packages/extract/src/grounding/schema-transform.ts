@@ -12,8 +12,9 @@
  * Everything the model says *about* a leaf lives in one record per leaf, so a
  * leaf's path is stated once no matter how many kinds of provenance we ask for.
  * The array is named `fields` because each entry becomes one
- * `grounding.fields[]` record in the public terminal output; `values` stays
- * byte-identical to the caller schema.
+ * `grounding.fields[]` record in the public terminal output; `values` accepts
+ * what the caller schema accepts, with references and nullable unions written
+ * in their simple form ({@link groundableSchema}).
  */
 
 import {
@@ -25,6 +26,7 @@ import {
   trustedIntentParametersFitProof,
   type TransformIntent,
 } from '@openparser/lineage/openparser';
+import { groundableSchema } from './groundable-schema';
 
 const SOURCE_IDS = 'source_ids';
 const VALUES_KEY = 'values';
@@ -197,8 +199,23 @@ function isLeafSchema(schema: Record<string, unknown>): boolean {
   }
   const nonNull = types.filter((t) => t !== 'null');
   if (nonNull.length === 0) return true;
-  if (nonNull.length > 1) return false;
-  return ['string', 'number', 'integer', 'boolean'].includes(nonNull[0]!);
+  return nonNull.every((type) => ['string', 'number', 'integer', 'boolean'].includes(type));
+}
+
+/** A choice between scalars, such as Pydantic's Decimal: still one value at one path. */
+function isScalarUnion(schema: Record<string, unknown>): boolean {
+  const { anyOf, ...beside } = schema;
+  return (
+    Array.isArray(anyOf) &&
+    anyOf.length > 0 &&
+    anyOf.every(
+      (branch) =>
+        isPlainObject(branch) &&
+        isLeafSchema(branch) &&
+        Object.keys(branch).every((key) => LEAF_KEYS.has(key) && key !== TRANSFORM_EXTENSION_KEY)
+    ) &&
+    Object.keys(beside).every((key) => ANNOTATION_KEYS.has(key) || key === TRANSFORM_EXTENSION_KEY)
+  );
 }
 
 function assertNoUnsupportedKeys(schema: Record<string, unknown>, path: string): void {
@@ -232,6 +249,7 @@ function assertPathSafeSchema(schema: unknown, path: string): void {
   if (!isPlainObject(schema)) {
     throw new GroundingUnsupportedSchemaError(`${path}: schema must be an object`);
   }
+  if (isScalarUnion(schema)) return;
   assertNoUnsupportedKeys(schema, path);
 
   const types = typeList(schema);
@@ -426,7 +444,7 @@ export function compileTransformPlan(schema: Record<string, unknown>): CompiledT
       walk(node.items, trieChild(trieNode, '*', true), [...segments, '*']);
     }
   };
-  walk(schema, plan.trie, []);
+  walk(groundableSchema(schema), plan.trie, []);
   return plan;
 }
 
@@ -569,11 +587,12 @@ export function transformSchemaForGrounding(
   if (!isObjectRoot) {
     throw new GroundingUnsupportedSchemaError('$: field grounding requires an object root schema');
   }
-  assertPathSafeSchema(schema, '$');
-  compileTransformPlan(schema);
+  const groundable = groundableSchema(schema);
+  assertPathSafeSchema(groundable, '$');
+  compileTransformPlan(groundable);
 
   // Deep-clone so mutation of the admission/job schema cannot affect the model call.
-  const valuesSchema = providerSafeExtractionSchema(schema);
+  const valuesSchema = providerSafeExtractionSchema(groundable);
 
   return {
     type: 'object',

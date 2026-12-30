@@ -1,5 +1,28 @@
 # @openparser/lineage
 
+## 1.0.42
+
+### Minor Changes
+
+- df32464: `quantity_magnitude` and `unit_conversion` accept `decimalSeparator` and `groupingSeparator`, like `numeric_format`. With `","` and `"."` declared, 1500 is `verified` from `1.500 kg` and 12.5 from `12,5 kg`. Without them, a number still has a decimal point and no grouping, so `1.500 kg` is read as 1.5.
+
+  A number that starts with zero is no longer read as grouped, also in `numeric_format`: with `"."` as `groupingSeparator`, 500 was `verified` from `0.500`; now the result is `not_applicable`.
+
+### Patch Changes
+
+- 8042475: `date_time_format` reads AM and PM with or without a space before it. With `h:mm:ss a`, `2:30:00PM` used to be `not_applicable`.
+- b261f70: `currency_code` finds a code that touches its number, such as `USD500`, so USD is no longer `verified` from `$5 (CAD5)`. Codes that are also English words, such as `ALL`, `TOP` and `TRY`, are ignored in ordinary text unless written in capitals: USD is `verified` from `All prices in USD`, and TRY no longer from `Try it for 5`.
+- a10c208: `date_time_format`, and `text_normalization` that changes case, no longer throw on a locale such as `en_US`. `date_time_format` no longer throws when a quote matches a format that mixes 24-hour time with AM/PM, such as `HH:mm:ss a`. The result is `not_applicable`.
+- a31e9d4: `date_time_format` gives no verdict when the source format has 12-hour time without AM/PM and the target format says which half of the day it is, such as `02:30:00 AM` from `02:30:00`. It also gives none when only one format writes fractions of a second as a single `S` and the time has 1 to 99 milliseconds, such as `.5` from `.005`. Such values used to be verified.
+- 709ad76: `date_time_format` reads a date in capitals (`MARCH 5, 2026`), with other spaces or hyphens, or broken over two lines. Before, such a correct date was `not_applicable`.
+- 2855d49: `date_time_format` no longer verifies an afternoon time whose target format has 12-hour time without AM/PM, such as `02:30:00` from `14:30:00` with `hh:mm:ss`. The result is `contradicted`. `unit_conversion` no longer throws on a declared unit named like an object member, such as `constructor`; the result is `not_applicable`.
+- 4663a71: The check of a declared conversion no longer reads a mark beside a number, such as the footnote mark in `5¹`, as one of its digits. Before, 51 was `verified` from `5¹`, and 5 was `contradicted`; now both are `not_applicable`, unless the mark is declared, for example as a suffix. Declared text with a mark after a digit, such as the unit `10³ kg`, needs that mark in the quote and no longer matches `103 kg`. In the same way, a quote `10⁹/L` no longer matches a unit declared as `109/L`, and `1 ¹/₂` no longer matches an alias declared as `1 1/2`. A superscript minus declared as a prefix or suffix no longer removes a real minus sign.
+- a23ffb0: `date_time_format` reads AM and PM in any common spelling (`PM`, `pm`, `p.m.`, `p. m.`) when the locale writes them, as English and Spanish do. Before, only the locale's own spelling was read, so `02:30:00 p.m.` was `not_applicable` with `en-US`.
+- a4c71bc: `numeric_format`, `quantity_magnitude` and `unit_conversion` read the typographic minus, as in `−5 °C`, and `numeric_format` reads a sign before a prefix, as in `-$5`. With `accountingParentheses`, a number that also has a sign, such as `(-5)`, is now `not_applicable`; before, it was read as 5.
+- 6ebc158: The check of a declared conversion compares units, prefixes, suffixes, separators, symbols and aliases in the same Unicode form as the quote. Declared text such as `m²`, `µg`, `₨` or a no-break space as `groupingSeparator` never matched before. Text that would turn into a number, such as `¹`, matches only as written. If several units or aliases match, the closest spelling wins: `5 mW` is no longer verified as `MW` when both are declared. If equally close aliases disagree, the result is `not_applicable`. A unit that starts with a digit needs a space before it, and a currency symbol that is only a space is ignored.
+- 404beea: A time format with `kk` no longer confirms a value. In Luxon, `kk` is the year of the ISO week and not an hour, so with the source format `kk:mm:ss` the wrong value `00:30:05` was `verified` from `14:30:05`. Use `HH` for the hour.
+- c7ed9bc: A `Z` at the end of a time is now read as UTC when the schema's format has an offset, as `format: date-time` does. Correct values such as `2026-01-05T02:30:00+00:00` from `2026-01-05T02:30:00Z` are now `verified`, and a value that lost its `Z` is `ungrounded`.
+
 ## 1.0.41
 
 No changes in this release.

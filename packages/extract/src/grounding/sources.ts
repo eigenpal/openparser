@@ -17,6 +17,13 @@ export type GroundingSourceIndex = {
   assetsById: Map<string, DocumentAsset>;
 };
 
+/** A form field or a query with its value. Labels often end with a colon or a question mark. */
+function labelled(label: string, value: string): string {
+  const name = label.trim();
+  if (!name) return value;
+  return `${name}${/[:?]$/.test(name) ? '' : ':'} ${value}`.trimEnd();
+}
+
 /** Plain text of a cited region — the same string lineage aligns against. */
 export function groundingRegionText(element: DocumentElement, cell?: TableCell): string {
   if (cell) return cell.text;
@@ -33,15 +40,15 @@ export function groundingRegionText(element: DocumentElement, cell?: TableCell):
     case 'formula':
       return element.value;
     case 'key_value':
-      return `${element.key.text}: ${element.value.text}`;
+      return labelled(element.key.text, element.value.text);
     case 'query_answer':
-      return `${element.query.text}: ${element.answer?.text ?? ''}`;
+      return labelled(element.query.text, element.answer?.text ?? '');
     case 'section':
       return element.title ?? '';
     case 'selection_mark':
       return element.state;
     case 'signature':
-      return element.text ?? '';
+      return element.text ?? '[Signature]';
     case 'barcode':
       return element.value;
     case 'link':
@@ -70,8 +77,13 @@ function escapeXml(value: string): string {
   });
 }
 
-function elementPageNumber(element: DocumentElement): number {
-  return element.locations[0]?.page_number ?? 1;
+/** The page that lists each element, for elements without a location. */
+function listedPages(doc: ParsedDocument): Map<string, number> {
+  const pages = new Map<string, number>();
+  for (const page of doc.pages) {
+    for (const id of page.element_ids) if (!pages.has(id)) pages.set(id, page.number);
+  }
+  return pages;
 }
 
 /** Line / word / symbol nodes duplicate higher-level text when both are present. */
@@ -82,24 +94,49 @@ function isOcrDetailElement(element: DocumentElement): boolean {
   );
 }
 
+/** The text the model gets, between spaces so that only whole words are found in it. */
+function comparableText(element: DocumentElement, assetsById: Map<string, DocumentAsset>): string {
+  const text =
+    element.kind === 'table' ? groundingRegionText(element) : elementContent(element, assetsById);
+  // A field shows its label with a colon that the document may not have.
+  return ` ${text.replace(/[\s:]+/g, ' ').trim()} `;
+}
+
 /**
  * Prefer page reading order (fallback: page element_ids). Recursively walk the
  * acyclic contains graph from those roots so relation-only section descendants
  * are included. Suppress OCR detail that is already covered by a contains-parent,
  * then keep only the finest useful remaining text tier so section bodies,
  * standalone lines, and tables remain.
+ *
+ * The model reads a text once, from the element whose citation is the most exact:
+ * a table or a form field instead of the paragraphs in it, and the paragraphs of a
+ * text block instead of the block.
  */
 function selectGroundingElements(doc: ParsedDocument): DocumentElement[] {
   const elementById = new Map(doc.elements.map((element) => [element.id, element]));
+  const assetsById = new Map(doc.assets.map((asset) => [asset.id, asset]));
   const childrenByParent = new Map<string, string[]>();
-  const containedIds = new Set<string>();
+  const parentsByChild = new Map<string, string[]>();
   for (const relation of doc.relations) {
     if (relation.type !== 'contains') continue;
-    containedIds.add(relation.to_id);
+    const parents = parentsByChild.get(relation.to_id) ?? [];
+    parents.push(relation.from_id);
+    parentsByChild.set(relation.to_id, parents);
     const children = childrenByParent.get(relation.from_id) ?? [];
     children.push(relation.to_id);
     childrenByParent.set(relation.from_id, children);
   }
+
+  const comparableTexts = new Map<string, string>();
+  const comparable = (element: DocumentElement): string => {
+    let text = comparableTexts.get(element.id);
+    if (text === undefined) {
+      text = comparableText(element, assetsById);
+      comparableTexts.set(element.id, text);
+    }
+    return text;
+  };
 
   const selected: DocumentElement[] = [];
   const seen = new Set<string>();
@@ -126,9 +163,26 @@ function selectGroundingElements(doc: ParsedDocument): DocumentElement[] {
       walk(id, new Set());
     }
 
+    const onPage = (ids: string[] = []): DocumentElement[] =>
+      ids.flatMap((id) => (visited.has(id) ? (elementById.get(id) ?? []) : []));
+    const isShownElsewhere = (element: DocumentElement): boolean => {
+      const isInParent = onPage(parentsByChild.get(element.id)).some(
+        (parent) =>
+          (parent.kind === 'table' || parent.kind === 'key_value') &&
+          comparable(parent).includes(comparable(element))
+      );
+      if (isInParent || element.kind !== 'text') return isInParent;
+      const parts = onPage(childrenByParent.get(element.id)).filter(
+        (child) => child.kind === 'text' && !isOcrDetailElement(child) && child.text.trim()
+      );
+      return (
+        parts.length > 0 &&
+        parts.map((part) => comparable(part).trim()).join(' ') === comparable(element).trim()
+      );
+    };
     // Contained OCR detail is already represented by the parent element text.
-    let filtered = candidates.filter(
-      (element) => !(isOcrDetailElement(element) && containedIds.has(element.id))
+    let filtered = candidates.filter((element) =>
+      isOcrDetailElement(element) ? !parentsByChild.has(element.id) : !isShownElsewhere(element)
     );
 
     if (filtered.some((element) => element.kind === 'text' && element.role === 'line')) {
@@ -163,15 +217,15 @@ function elementContent(element: DocumentElement, assetsById: Map<string, Docume
     case 'formula':
       return element.value;
     case 'key_value':
-      return `${element.key.text}: ${element.value.text}`;
+      return labelled(element.key.text, element.value.text);
     case 'query_answer':
-      return `${element.query.text}: ${element.answer?.text ?? ''}`;
+      return labelled(element.query.text, element.answer?.text ?? '');
     case 'section':
       return element.title ?? '';
     case 'selection_mark':
       return element.state;
     case 'signature':
-      return element.text ?? '';
+      return element.text ?? '[Signature]';
     case 'barcode':
       return element.value;
     case 'link':
@@ -194,9 +248,11 @@ function renderTableElementBody(element: TableElement): string {
 
 function renderElementBlock(
   element: DocumentElement,
-  assetsById: Map<string, DocumentAsset>
+  assetsById: Map<string, DocumentAsset>,
+  pages: ReadonlyMap<string, number>
 ): string {
-  const open = `<element id="${escapeXml(element.id)}" type="${escapeXml(element.kind)}" page="${elementPageNumber(element)}">`;
+  const page = element.locations[0]?.page_number ?? pages.get(element.id) ?? 1;
+  const open = `<element id="${escapeXml(element.id)}" type="${escapeXml(element.kind)}" page="${page}">`;
   const close = '</element>';
   if (element.kind === 'table') {
     return [open, renderTableElementBody(element), close].join('\n');
@@ -232,8 +288,9 @@ export function indexGroundingSources(doc: ParsedDocument): GroundingSourceIndex
  */
 export function renderGroundedDocument(doc: ParsedDocument): string {
   const { assetsById } = indexGroundingSources(doc);
+  const pages = listedPages(doc);
   return selectGroundingElements(doc)
-    .map((element) => renderElementBlock(element, assetsById))
+    .map((element) => renderElementBlock(element, assetsById, pages))
     .join('\n');
 }
 
@@ -248,12 +305,13 @@ function elementPlainText(element: DocumentElement): string {
     case 'barcode':
       return element.value;
     case 'key_value':
-      return `${element.key.text}: ${element.value.text}`;
+      return labelled(element.key.text, element.value.text);
     case 'query_answer':
-      return `${element.query.text}: ${element.answer?.text ?? ''}`;
+      return labelled(element.query.text, element.answer?.text ?? '');
     case 'link':
       return element.text ?? element.url;
     case 'signature':
+      return element.text ?? '[Signature]';
     case 'stamp':
       return element.text ?? '';
     case 'other':
@@ -290,16 +348,49 @@ function referencedPageNumbers(elements: DocumentElement[]): Set<number> {
   return pageNumbers;
 }
 
+/** The element without references to elements that are not kept, which a document may not have. */
+function withKeptReferences(
+  element: DocumentElement,
+  keepIds: ReadonlySet<string>
+): DocumentElement {
+  const kept = <T extends { element_ids: string[] }>(value: T): T => ({
+    ...value,
+    element_ids: value.element_ids.filter((id) => keepIds.has(id)),
+  });
+  switch (element.kind) {
+    case 'table':
+      return { ...element, cells: element.cells.map(kept) };
+    case 'key_value':
+      return { ...element, key: kept(element.key), value: kept(element.value) };
+    case 'query_answer':
+      return {
+        ...element,
+        query: kept(element.query),
+        answer: element.answer && kept(element.answer),
+      };
+    default:
+      return element;
+  }
+}
+
 function filterParsedDocumentToElementIds(
   doc: ParsedDocument,
   keepIds: ReadonlySet<string>
 ): ParsedDocument {
-  const elements = doc.elements.filter((element) => keepIds.has(element.id));
-  const pagesWithFilteredIds = doc.pages.map((page) => ({
-    ...page,
-    element_ids: page.element_ids.filter((id) => keepIds.has(id)),
-    reading_order: page.reading_order.filter((id) => keepIds.has(id)),
-  }));
+  const elements = doc.elements
+    .filter((element) => keepIds.has(element.id))
+    .map((element) => withKeptReferences(element, keepIds));
+  const pagesWithFilteredIds = doc.pages.map((page) => {
+    const elementIds = page.element_ids.filter((id) => keepIds.has(id));
+    const onPage = new Set(elementIds);
+    return {
+      ...page,
+      element_ids: elementIds,
+      // The kept ids are in the order of the document. The reading order of the page can name only
+      // a block that is not kept, and not the paragraphs that are.
+      reading_order: [...keepIds].filter((id) => onPage.has(id)),
+    };
+  });
   const citedPages = referencedPageNumbers(elements);
   let maxPageNumber = 0;
   for (const pageNumber of citedPages) {
@@ -319,6 +410,7 @@ function filterParsedDocumentToElementIds(
     .filter((value) => value.length > 0)
     .join('\n');
   const assetIds = referencedAssetIds(elements);
+  for (const page of pages) if (page.image_asset_id) assetIds.add(page.image_asset_id);
   return {
     ...doc,
     text,
@@ -353,10 +445,11 @@ export function truncateParsedDocumentToCharBudget(
     return { document: doc, truncated: false, keptElementIds: [] };
   }
   const { assetsById } = indexGroundingSources(doc);
+  const pages = listedPages(doc);
   const kept: DocumentElement[] = [];
   let rendered = '';
   for (const element of selected) {
-    const block = renderElementBlock(element, assetsById);
+    const block = renderElementBlock(element, assetsById, pages);
     const next = rendered.length === 0 ? block : `${rendered}\n${block}`;
     if (rendered.length > 0 && next.length > maxChars) break;
     kept.push(element);

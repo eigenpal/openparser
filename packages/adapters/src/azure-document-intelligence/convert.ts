@@ -12,6 +12,7 @@ import type {
   TextSpan,
   TextStyle,
 } from '@openparser/schema';
+import { boxOnPage } from '../shared/box';
 import { parseCanonicalWithCapabilities } from '../shared/parse-canonical';
 import { renderCanonicalMarkdown } from '../shared/render';
 import { tableCellsToHtml } from '../shared/table';
@@ -23,6 +24,9 @@ import {
   type AzureDiLayoutParsedDocument,
   type AzureDiReadParsedDocument,
 } from './output';
+import { CHECKBOX, createPlaceholderReader, type AzurePageFeature } from './placeholders';
+
+type TextElement = Extract<DocumentElement, { kind: 'text' }>;
 
 type PageInfo = {
   outputNumber: number;
@@ -32,6 +36,9 @@ type PageInfo = {
   unit: DocumentPage['unit'];
   rotation: number;
 };
+
+/** The content with what its placeholders stand for. */
+type ReadContent = (content: string, spans: TextSpan[], locations: Geometry[]) => string;
 
 /** Native Azure `stringIndexType` values we convert into UTF-16 code-unit spans. */
 type AzureIndexUnit = 'utf16_code_unit' | 'unicode_code_point' | 'grapheme_cluster';
@@ -85,6 +92,30 @@ export function mapAzureDocumentIntelligenceToParsedDocument(
   const textAnnotations: TextAnnotation[] = [];
   const nativePathToId = new Map<string, string>();
 
+  const pageFeatures: DocumentElement[] = [];
+  const featureSpans = addPageFeatures(
+    input.analyzeResult,
+    documentText,
+    indexUnit,
+    spanIndex,
+    pageInfo,
+    pageFeatures
+  );
+  const featurePages = new Map(
+    pageFeatures.map((feature) => [feature.id, feature.locations[0]?.page_number])
+  );
+  const readPlaceholders = createPlaceholderReader(documentText, featureSpans);
+  /** Checkboxes, formulas and barcodes that a paragraph, table or form field shows. */
+  const shownInText = new Set<string>();
+  const readContent: ReadContent = (content, spans, locations) => {
+    const { text, shownIds } = readPlaceholders(content, spans);
+    for (const id of shownIds) {
+      const pageNumber = featurePages.get(id);
+      if (locations.some((location) => location.page_number === pageNumber)) shownInText.add(id);
+    }
+    return text;
+  };
+
   addParagraphs(
     input.analyzeResult,
     documentText,
@@ -92,7 +123,8 @@ export function mapAzureDocumentIntelligenceToParsedDocument(
     spanIndex,
     pageInfo,
     elements,
-    nativePathToId
+    nativePathToId,
+    readContent
   );
   addLinesAndWords(
     input.analyzeResult,
@@ -101,7 +133,9 @@ export function mapAzureDocumentIntelligenceToParsedDocument(
     spanIndex,
     pageInfo,
     elements,
-    relations
+    relations,
+    readPlaceholders,
+    checkboxWords(pageFeatures, featureSpans)
   );
   addParagraphLineRelations(elements, relations);
   addTables(
@@ -111,7 +145,9 @@ export function mapAzureDocumentIntelligenceToParsedDocument(
     spanIndex,
     pageInfo,
     elements,
-    nativePathToId
+    relations,
+    nativePathToId,
+    readContent
   );
   addFigures(
     input.analyzeResult,
@@ -121,7 +157,8 @@ export function mapAzureDocumentIntelligenceToParsedDocument(
     pageInfo,
     elements,
     relations,
-    nativePathToId
+    nativePathToId,
+    readContent
   );
   addKeyValues(
     input.analyzeResult,
@@ -130,8 +167,10 @@ export function mapAzureDocumentIntelligenceToParsedDocument(
     spanIndex,
     pageInfo,
     elements,
-    nativePathToId
+    nativePathToId,
+    readContent
   );
+  addKeyValueContainment(documentText, elements, relations);
   addSections(
     input.analyzeResult,
     documentText,
@@ -141,11 +180,11 @@ export function mapAzureDocumentIntelligenceToParsedDocument(
     relations,
     nativePathToId
   );
-  addPageFeatures(input.analyzeResult, documentText, indexUnit, spanIndex, pageInfo, elements);
+  elements.push(...pageFeatures);
   addTextAnnotations(input.analyzeResult, documentText, indexUnit, spanIndex, textAnnotations);
   addNativeRelations(input.analyzeResult, nativePathToId, relations);
 
-  assignPageElementOrders(pages, elements);
+  assignPageElementOrders(pages, elements, shownInText);
 
   // No content on the expected pages is a blank document, not a failure.
   const canonicalText = documentText || derivePlainText(elements);
@@ -194,6 +233,25 @@ export function mapAzureDocumentIntelligenceToParsedDocument(
   );
 }
 
+/**
+ * Reads the content of a paragraph, table cell or caption with what its placeholders stand for, such
+ * as "☒ Yes ☐ No" for ":selected: :unselected: Yes No". Takes the native `content` and `spans`.
+ */
+export function createAzureContentReader(
+  result: AzureDocumentIntelligenceAnalyzeResult
+): (content: string, spans: unknown) => string {
+  const documentText = readString(result.content) ?? '';
+  const indexUnit = azureIndexUnit(readString(result.stringIndexType));
+  const spanIndex = buildUtf16SpanIndex(documentText, indexUnit);
+  const pages = readPages(Array.isArray(result.pages) ? result.pages : []);
+  const read = createPlaceholderReader(
+    documentText,
+    addPageFeatures(result, documentText, indexUnit, spanIndex, pages, [])
+  );
+  return (content, spans) =>
+    read(content, readUtf16Spans(spans, documentText, indexUnit, spanIndex)).text;
+}
+
 function addParagraphs(
   result: AzureDocumentIntelligenceAnalyzeResult,
   documentText: string,
@@ -201,7 +259,8 @@ function addParagraphs(
   spanIndex: Utf16SpanIndex | undefined,
   pages: Map<number, PageInfo>,
   elements: DocumentElement[],
-  nativePathToId: Map<string, string>
+  nativePathToId: Map<string, string>,
+  readContent: ReadContent
 ): void {
   if (!Array.isArray(result.paragraphs)) return;
   for (let index = 0; index < result.paragraphs.length; index++) {
@@ -209,15 +268,19 @@ function addParagraphs(
     if (!isRecord(value)) continue;
     const id = `azure-paragraph-${index}`;
     const spans = readUtf16Spans(value.spans, documentText, indexUnit, spanIndex);
-    const text = readString(value.content) ?? textFromSpans(documentText, spans);
+    const locations = readBoundingRegions(value.boundingRegions, pages);
+    const role = azureParagraphRole(readString(value.role));
+    const content = readString(value.content) ?? textFromSpans(documentText, spans);
+    const text = readContent(content, spans, locations);
+    const isHeading = role === 'document_title' || role === 'heading';
     elements.push({
       id,
       kind: 'text',
-      role: azureParagraphRole(readString(value.role)),
-      text,
+      role,
+      text: isHeading && text !== content ? text.replaceAll('\n', ' ') : text,
       spans,
       languages: [],
-      locations: readBoundingRegions(value.boundingRegions, pages),
+      locations,
       source: {
         native_id: `/paragraphs/${index}`,
         native_type: 'paragraph',
@@ -235,7 +298,9 @@ function addLinesAndWords(
   spanIndex: Utf16SpanIndex | undefined,
   pages: Map<number, PageInfo>,
   elements: DocumentElement[],
-  relations: DocumentRelation[]
+  relations: DocumentRelation[],
+  readPlaceholders: ReturnType<typeof createPlaceholderReader>,
+  checkboxes: Map<number, TextElement[]>
 ): void {
   if (!Array.isArray(result.pages)) return;
   for (const rawPage of result.pages) {
@@ -254,7 +319,10 @@ function addLinesAndWords(
           id,
           kind: 'text',
           role: 'line',
-          text: readString(value.content) ?? textFromSpans(documentText, spans),
+          text: readPlaceholders(
+            readString(value.content) ?? textFromSpans(documentText, spans),
+            spans
+          ).text,
           spans,
           languages: [],
           locations: polygonLocations(value.polygon, page),
@@ -266,6 +334,8 @@ function addLinesAndWords(
         lineIds.push({ id, spans });
       }
     }
+    // Azure has no word for a checkbox, so each is added at its place among the words.
+    const pageCheckboxes = [...(checkboxes.get(page.outputNumber) ?? [])];
     if (Array.isArray(rawPage.words)) {
       for (let wordIndex = 0; wordIndex < rawPage.words.length; wordIndex++) {
         const value = rawPage.words[wordIndex];
@@ -277,11 +347,21 @@ function addLinesAndWords(
           indexUnit,
           spanIndex
         );
+        while (
+          pageCheckboxes[0] &&
+          spans[0] &&
+          pageCheckboxes[0].spans[0]!.start < spans[0].start
+        ) {
+          elements.push(pageCheckboxes.shift()!);
+        }
         elements.push({
           id,
           kind: 'text',
           role: 'word',
-          text: readString(value.content) ?? textFromSpans(documentText, spans),
+          text: readPlaceholders(
+            readString(value.content) ?? textFromSpans(documentText, spans),
+            spans
+          ).text,
           spans,
           languages: [],
           locations: polygonLocations(value.polygon, page),
@@ -297,7 +377,38 @@ function addLinesAndWords(
         if (parent) relations.push({ type: 'contains', from_id: parent.id, to_id: id });
       }
     }
+    elements.push(...pageCheckboxes);
   }
+}
+
+/** The checkboxes in the document's text as words of their page, in the order of the text. */
+function checkboxWords(
+  features: DocumentElement[],
+  featureSpans: AzurePageFeature[]
+): Map<number, TextElement[]> {
+  const markById = new Map(features.map((feature) => [feature.id, feature]));
+  const words = new Map<number, TextElement[]>();
+  for (const { id, shown, start, end } of featureSpans.toSorted(
+    (left, right) => left.start - right.start
+  )) {
+    const mark = markById.get(id);
+    const pageNumber = mark?.locations[0]?.page_number;
+    if (mark?.kind !== 'selection_mark' || pageNumber === undefined) continue;
+    const onPage = words.get(pageNumber) ?? [];
+    onPage.push({
+      id: `${id}-text`,
+      kind: 'text',
+      role: 'word',
+      text: shown,
+      spans: [{ start, end }],
+      languages: [],
+      locations: mark.locations,
+      ...(mark.confidence === undefined ? {} : { confidence: mark.confidence }),
+      ...(mark.source === undefined ? {} : { source: mark.source }),
+    });
+    words.set(pageNumber, onPage);
+  }
+  return words;
 }
 
 /**
@@ -346,13 +457,17 @@ function addTables(
   spanIndex: Utf16SpanIndex | undefined,
   pages: Map<number, PageInfo>,
   elements: DocumentElement[],
-  nativePathToId: Map<string, string>
+  relations: DocumentRelation[],
+  nativePathToId: Map<string, string>,
+  readContent: ReadContent
 ): void {
   if (!Array.isArray(result.tables)) return;
+  const elementById = new Map(elements.map((element) => [element.id, element]));
   for (let index = 0; index < result.tables.length; index++) {
     const value = result.tables[index];
     if (!isRecord(value)) continue;
     const id = `azure-table-${index}`;
+    const locations = readBoundingRegions(value.boundingRegions, pages);
     const cells = readAzureCells(
       value.cells,
       documentText,
@@ -360,7 +475,8 @@ function addTables(
       spanIndex,
       pages,
       id,
-      nativePathToId
+      nativePathToId,
+      (content, spans) => readContent(content, spans, locations)
     );
     const rowCount =
       readInteger(value.rowCount) ??
@@ -375,9 +491,18 @@ function addTables(
       column_count: columnCount,
       cells,
       html: tableCellsToHtml(cells, rowCount),
-      locations: readBoundingRegions(value.boundingRegions, pages),
+      locations,
       source: { native_id: `/tables/${index}`, native_type: 'table' },
     });
+    for (const cell of cells) {
+      // Without spans the table has no place in the text, so its paragraphs keep theirs.
+      if (cell.spans.length === 0) continue;
+      for (const childId of cell.element_ids) {
+        if (showsAllOf(elementById.get(childId), cell.text, locations)) {
+          relations.push({ type: 'contains', from_id: id, to_id: childId });
+        }
+      }
+    }
     nativePathToId.set(`/tables/${index}`, id);
   }
 }
@@ -389,7 +514,8 @@ function addKeyValues(
   spanIndex: Utf16SpanIndex | undefined,
   pages: Map<number, PageInfo>,
   elements: DocumentElement[],
-  nativePathToId: Map<string, string>
+  nativePathToId: Map<string, string>,
+  readContent: ReadContent
 ): void {
   if (!Array.isArray(result.keyValuePairs)) return;
   for (let index = 0; index < result.keyValuePairs.length; index++) {
@@ -401,10 +527,22 @@ function addKeyValues(
       indexUnit,
       spanIndex,
       pages,
-      nativePathToId
+      nativePathToId,
+      (content, spans, locations) => {
+        const text = readContent(content, spans, locations);
+        return text === content ? content : text.replaceAll('\n', ' ');
+      }
     );
     const structured = isRecord(value.value)
-      ? structuredValue(value.value, documentText, indexUnit, spanIndex, pages, nativePathToId)
+      ? structuredValue(
+          value.value,
+          documentText,
+          indexUnit,
+          spanIndex,
+          pages,
+          nativePathToId,
+          readContent
+        )
       : { text: '', spans: [], element_ids: [], locations: [] };
     const id = `azure-key-value-${index}`;
     elements.push({
@@ -422,6 +560,132 @@ function addKeyValues(
   }
 }
 
+/**
+ * Azure lists a form field besides the paragraphs or the table it was read from. This says which of
+ * them shows the text, so that it appears once: a table shows the fields in its cells, a field shows
+ * the paragraphs that hold nothing else, and any other paragraph shows the fields inside it. Where
+ * that would lose which answer belongs to a label, both stay.
+ */
+function addKeyValueContainment(
+  documentText: string,
+  elements: DocumentElement[],
+  relations: DocumentRelation[]
+): void {
+  const fields = elements.flatMap((element) => {
+    if (element.kind !== 'key_value') return [];
+    const parts = [element.key, element.value].filter((part) => part.text.trim());
+    // Without spans the field has no known place in the text.
+    if (parts.length === 0 || parts.some((part) => part.spans.length === 0)) return [];
+    const spans = parts
+      .flatMap((part) => part.spans)
+      .sort((left, right) => left.start - right.start);
+    return [{ id: element.id, element, parts, spans }];
+  });
+  if (fields.length === 0) return;
+  type Field = (typeof fields)[number];
+  const contains = (from: string, to: string) =>
+    relations.push({ type: 'contains', from_id: from, to_id: to });
+  // Only next to each other are a label and its answer still a pair in the text around them.
+  const isPairWithin = (field: Field, text: string, spans: TextSpan[]) =>
+    spansInside(field.spans, spans) &&
+    field.parts.every((part) => withSingleSpaces(text).includes(withSingleSpaces(part.text))) &&
+    coversText(
+      field.spans,
+      [{ start: field.spans[0]!.start, end: field.spans.at(-1)!.end }],
+      documentText
+    );
+  const isInTable = (field: Field, table: Extract<DocumentElement, { kind: 'table' }>) => {
+    if (!isOnPagesOf(field.element.locations, table.locations)) return false;
+    // A field can hold a whole column, so each of its words has a cell.
+    const holding = table.cells.filter((cell) =>
+      cell.spans.some((outer) =>
+        field.spans.some((inner) => inner.start < outer.end && outer.start < inner.end)
+      )
+    );
+    if (holding.length === 1) return isPairWithin(field, holding[0]!.text, holding[0]!.spans);
+    const text = holding.map((cell) => cell.text).join(' ');
+    return (
+      // A cell with more than the field does not show which of its words belong together.
+      holding.every((cell) => coversText(field.spans, cell.spans, documentText)) &&
+      field.spans.every((span) =>
+        coversText(
+          holding.flatMap((cell) => cell.spans).sort((left, right) => left.start - right.start),
+          [span],
+          documentText
+        )
+      ) &&
+      field.parts.every((part) => part.text.split(/\s+/).every((word) => text.includes(word)))
+    );
+  };
+
+  const contained = new Set(
+    relations.filter(({ type }) => type === 'contains').map(({ to_id }) => to_id)
+  );
+  const tables = elements.filter((element) => element.kind === 'table');
+  const outsideTables = new Map<number, Field[]>();
+  for (const field of fields) {
+    const table = tables.find((candidate) => isInTable(field, candidate));
+    if (table) {
+      contains(table.id, field.id);
+      continue;
+    }
+    for (const page of unique(field.element.locations.map(({ page_number }) => page_number))) {
+      const onPage = outsideTables.get(page);
+      if (onPage) onPage.push(field);
+      else outsideTables.set(page, [field]);
+    }
+  }
+
+  for (const element of elements) {
+    if (element.kind !== 'text' || element.source?.native_type !== 'paragraph') continue;
+    if (contained.has(element.id) || !element.locations[0]) continue;
+    const nearby = outsideTables.get(element.locations[0].page_number) ?? [];
+    // A heading keeps its place, because a field cannot show that it is one.
+    const isHeading = element.role === 'document_title' || element.role === 'heading';
+    const field = isHeading
+      ? undefined
+      : nearby.find(
+          ({ spans, element: { locations } }) =>
+            coversText(spans, element.spans, documentText) &&
+            isOnPagesOf(element.locations, locations)
+        );
+    if (field) {
+      contains(field.id, element.id);
+      continue;
+    }
+    for (const inside of nearby) {
+      if (
+        isOnPagesOf(inside.element.locations, element.locations) &&
+        isPairWithin(inside, element.text, element.spans)
+      ) {
+        contains(element.id, inside.id);
+      }
+    }
+  }
+}
+
+/** Whether `spans`, in the order of the text, hold all text of `target`, except spaces and the colon after a label. */
+function coversText(spans: TextSpan[], target: TextSpan[], text: string): boolean {
+  if (target.length === 0) return false;
+  return target.every(({ start, end }) => {
+    let rest = '';
+    let position = start;
+    for (const span of spans) {
+      if (span.end <= position || span.start >= end) continue;
+      rest += text.slice(position, Math.max(position, span.start));
+      position = span.end;
+    }
+    if (position === start) return false;
+    return /^[\s:]*$/.test(rest + text.slice(position, Math.max(position, end)));
+  });
+}
+
+function isOnPagesOf(locations: Geometry[], others: Geometry[]): boolean {
+  return locations.every(({ page_number }) =>
+    others.some((other) => other.page_number === page_number)
+  );
+}
+
 function addFigures(
   result: AzureDocumentIntelligenceAnalyzeResult,
   documentText: string,
@@ -430,38 +694,71 @@ function addFigures(
   pages: Map<number, PageInfo>,
   elements: DocumentElement[],
   relations: DocumentRelation[],
-  nativePathToId: Map<string, string>
+  nativePathToId: Map<string, string>,
+  readContent: ReadContent
 ): void {
   if (!Array.isArray(result.figures)) return;
+  const elementById = new Map(elements.map((element) => [element.id, element]));
   for (let index = 0; index < result.figures.length; index++) {
     const value = result.figures[index];
     if (!isRecord(value)) continue;
     const id = `azure-figure-${index}`;
     const caption = isRecord(value.caption) ? value.caption : undefined;
     const captionSpans = readUtf16Spans(caption?.spans, documentText, indexUnit, spanIndex);
+    const locations = readBoundingRegions(value.boundingRegions, pages);
+    const captionText = caption
+      ? readContent(
+          readString(caption.content) ?? textFromSpans(documentText, captionSpans),
+          captionSpans,
+          locations
+        )
+      : undefined;
     elements.push({
       id,
       kind: 'figure',
-      ...(caption
-        ? {
-            caption: readString(caption.content) ?? textFromSpans(documentText, captionSpans),
-          }
-        : {}),
+      ...(captionText === undefined ? {} : { caption: captionText }),
       caption_spans: captionSpans,
-      locations: readBoundingRegions(value.boundingRegions, pages),
+      locations,
       source: {
         native_id: readString(value.id) ?? `/figures/${index}`,
         native_type: 'figure',
       },
     });
     nativePathToId.set(`/figures/${index}`, id);
-    if (Array.isArray(value.elements)) {
-      for (const child of value.elements) {
-        const to = typeof child === 'string' ? nativePathToId.get(child) : undefined;
-        if (to) relations.push({ type: 'contains', from_id: id, to_id: to });
+    // Only the caption: the figure does not show the text inside it, so that text stays on its own.
+    // Without spans the figure has no place in the text, so the caption's paragraph keeps its own.
+    if (captionText === undefined || captionSpans.length === 0) continue;
+    if (!Array.isArray(caption?.elements)) continue;
+    for (const child of caption.elements) {
+      const to = typeof child === 'string' ? nativePathToId.get(child) : undefined;
+      if (to && showsAllOf(elementById.get(to), captionText, locations)) {
+        relations.push({ type: 'contains', from_id: id, to_id: to });
       }
     }
   }
+}
+
+function withSingleSpaces(text: string): string {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Whether a table cell or figure caption shows all text of a paragraph, on every page the paragraph
+ * is on. `contains` hides the paragraph in the Markdown and the worker, so it must hold then.
+ */
+function showsAllOf(
+  paragraph: DocumentElement | undefined,
+  text: string,
+  locations: Geometry[]
+): boolean {
+  if (paragraph?.kind !== 'text') return false;
+  const shown = withSingleSpaces(text);
+  const wanted = withSingleSpaces(paragraph.text);
+  return (
+    // Azure can leave the checkboxes between its words out of the paragraph.
+    (shown.includes(wanted) || withSingleSpaces(text.replace(/[☒☐]/g, ' ')).includes(wanted)) &&
+    isOnPagesOf(paragraph.locations, locations)
+  );
 }
 
 function addSections(
@@ -507,41 +804,58 @@ function addPageFeatures(
   spanIndex: Utf16SpanIndex | undefined,
   pages: Map<number, PageInfo>,
   elements: DocumentElement[]
-): void {
-  if (!Array.isArray(result.pages)) return;
+): AzurePageFeature[] {
+  const features: AzurePageFeature[] = [];
+  if (!Array.isArray(result.pages)) return features;
   for (const rawPage of result.pages) {
     if (!isRecord(rawPage)) continue;
     const sourcePage = readInteger(rawPage.pageNumber);
     const page = sourcePage === undefined ? undefined : pages.get(sourcePage);
     if (!page) continue;
-    addFormulas(rawPage.formulas, page, documentText, indexUnit, spanIndex, elements);
-    addBarcodes(rawPage.barcodes, page, elements);
-    addSelectionMarks(rawPage.selectionMarks, page, documentText, indexUnit, spanIndex, elements);
+    const read = (value: Record<string, unknown>) =>
+      readUtf16Spans(value.span ? [value.span] : value.spans, documentText, indexUnit, spanIndex);
+    const add = (
+      element: DocumentElement,
+      name: AzurePageFeature['name'],
+      shown: string,
+      [span]: TextSpan[]
+    ) => {
+      elements.push(element);
+      if (span && shown.trim()) features.push({ ...span, id: element.id, name, shown });
+    };
+    addFormulas(rawPage.formulas, page, documentText, read, add);
+    addBarcodes(rawPage.barcodes, page, read, add);
+    addSelectionMarks(rawPage.selectionMarks, page, documentText, read, add);
   }
+  return features;
 }
+
+type ReadFeatureSpans = (value: Record<string, unknown>) => TextSpan[];
+type AddFeature = (
+  element: DocumentElement,
+  name: AzurePageFeature['name'],
+  shown: string,
+  spans: TextSpan[]
+) => void;
 
 function addFormulas(
   value: unknown,
   page: PageInfo,
   documentText: string,
-  indexUnit: AzureIndexUnit,
-  spanIndex: Utf16SpanIndex | undefined,
-  elements: DocumentElement[]
+  readSpans: ReadFeatureSpans,
+  add: AddFeature
 ): void {
   if (!Array.isArray(value)) return;
   for (let index = 0; index < value.length; index++) {
     const formula = value[index];
     if (!isRecord(formula)) continue;
-    const spans = readUtf16Spans(
-      formula.span ? [formula.span] : formula.spans,
-      documentText,
-      indexUnit,
-      spanIndex
-    );
-    elements.push({
+    const spans = readSpans(formula);
+    const latex = readString(formula.value) ?? textFromSpans(documentText, spans);
+    const delimiter = readString(formula.kind) === 'inline' ? '$' : '$$';
+    const element: DocumentElement = {
       id: `azure-page-${page.outputNumber}-formula-${index}`,
       kind: 'formula',
-      value: readString(formula.value) ?? textFromSpans(documentText, spans),
+      value: latex,
       format: 'latex',
       spans,
       locations: polygonLocations(formula.polygon, page),
@@ -553,19 +867,26 @@ function addFormulas(
         native_type: 'formula',
         ...(readString(formula.kind) ? { native_label: readString(formula.kind)! } : {}),
       },
-    });
+    };
+    add(element, 'formula', latex.trim() ? `${delimiter}${latex}${delimiter}` : '', spans);
   }
 }
 
-function addBarcodes(value: unknown, page: PageInfo, elements: DocumentElement[]): void {
+function addBarcodes(
+  value: unknown,
+  page: PageInfo,
+  readSpans: ReadFeatureSpans,
+  add: AddFeature
+): void {
   if (!Array.isArray(value)) return;
   for (let index = 0; index < value.length; index++) {
     const barcode = value[index];
     if (!isRecord(barcode)) continue;
-    elements.push({
+    const code = readString(barcode.value) ?? '';
+    const element: DocumentElement = {
       id: `azure-page-${page.outputNumber}-barcode-${index}`,
       kind: 'barcode',
-      value: readString(barcode.value) ?? '',
+      value: code,
       ...(readString(barcode.kind) ? { symbology: readString(barcode.kind)! } : {}),
       locations: polygonLocations(barcode.polygon, page),
       ...(isFiniteNumber(barcode.confidence)
@@ -575,7 +896,8 @@ function addBarcodes(value: unknown, page: PageInfo, elements: DocumentElement[]
         native_id: `${page.sourceNumber}:barcode:${index}`,
         native_type: 'barcode',
       },
-    });
+    };
+    add(element, 'barcode', code, readSpans(barcode));
   }
 }
 
@@ -583,23 +905,17 @@ function addSelectionMarks(
   value: unknown,
   page: PageInfo,
   documentText: string,
-  indexUnit: AzureIndexUnit,
-  spanIndex: Utf16SpanIndex | undefined,
-  elements: DocumentElement[]
+  readSpans: ReadFeatureSpans,
+  add: AddFeature
 ): void {
   if (!Array.isArray(value)) return;
   for (let index = 0; index < value.length; index++) {
     const mark = value[index];
     if (!isRecord(mark)) continue;
-    const spans = readUtf16Spans(
-      mark.span ? [mark.span] : mark.spans,
-      documentText,
-      indexUnit,
-      spanIndex
-    );
+    const spans = readSpans(mark);
     const state = readString(mark.state);
     const label = textFromSpans(documentText, spans);
-    elements.push({
+    const element: DocumentElement = {
       id: `azure-page-${page.outputNumber}-selection-${index}`,
       kind: 'selection_mark',
       state:
@@ -614,7 +930,12 @@ function addSelectionMarks(
         native_type: 'selection_mark',
         ...(label ? { native_label: label } : {}),
       },
-    });
+    };
+    if (state === 'selected' || state === 'unselected') {
+      add(element, state, CHECKBOX[state], spans);
+    } else {
+      add(element, 'unselected', '', spans);
+    }
   }
 }
 
@@ -725,7 +1046,8 @@ function readAzureCells(
   spanIndex: Utf16SpanIndex | undefined,
   pages: Map<number, PageInfo>,
   tableId: string,
-  nativePathToId: Map<string, string>
+  nativePathToId: Map<string, string>,
+  readContent: (content: string, spans: TextSpan[]) => string
 ): TableCell[] {
   if (!Array.isArray(value)) return [];
   const cells: TableCell[] = [];
@@ -735,6 +1057,7 @@ function readAzureCells(
     const row = readInteger(cell.rowIndex);
     const column = readInteger(cell.columnIndex);
     if (row === undefined || column === undefined) continue;
+    const spans = readUtf16Spans(cell.spans, documentText, indexUnit, spanIndex);
     cells.push({
       id: `${tableId}-cell-${index}`,
       row_index: row,
@@ -742,8 +1065,8 @@ function readAzureCells(
       row_span: readInteger(cell.rowSpan) ?? 1,
       column_span: readInteger(cell.columnSpan) ?? 1,
       role: azureCellRole(readString(cell.kind)),
-      text: readString(cell.content) ?? '',
-      spans: readUtf16Spans(cell.spans, documentText, indexUnit, spanIndex),
+      text: readContent(readString(cell.content) ?? '', spans),
+      spans,
       locations: readBoundingRegions(cell.boundingRegions, pages),
       source: {
         native_id: `${tableId}:cell:${index}`,
@@ -766,17 +1089,20 @@ function structuredValue(
   indexUnit: AzureIndexUnit,
   spanIndex: Utf16SpanIndex | undefined,
   pages: Map<number, PageInfo>,
-  nativePathToId: Map<string, string>
+  nativePathToId: Map<string, string>,
+  readContent: ReadContent
 ): StructuredValue {
+  const spans = readUtf16Spans(value.spans, documentText, indexUnit, spanIndex);
+  const locations = readBoundingRegions(value.boundingRegions, pages);
   return {
-    text: readString(value.content) ?? '',
-    spans: readUtf16Spans(value.spans, documentText, indexUnit, spanIndex),
+    text: readContent(readString(value.content) ?? '', spans, locations),
+    spans,
     element_ids: Array.isArray(value.elements)
       ? value.elements
           .map((entry) => (typeof entry === 'string' ? nativePathToId.get(entry) : undefined))
           .filter((entry): entry is string => entry !== undefined)
       : [],
-    locations: readBoundingRegions(value.boundingRegions, pages),
+    locations,
   };
 }
 
@@ -830,19 +1156,13 @@ function readPolygon(value: unknown, width: number, height: number): Point[] | u
 function polygonBox(points: Point[], width: number, height: number): Geometry['bbox'] {
   const xs = points.map((point) => point.x);
   const ys = points.map((point) => point.y);
-  let left = Math.min(...xs);
-  let top = Math.min(...ys);
-  let right = Math.max(...xs);
-  let bottom = Math.max(...ys);
-  if (right <= left) {
-    if (right >= width) left = Math.max(0, width - Number.EPSILON);
-    else right = Math.min(width, left + Number.EPSILON);
-  }
-  if (bottom <= top) {
-    if (bottom >= height) top = Math.max(0, height - Number.EPSILON);
-    else bottom = Math.min(height, top + Number.EPSILON);
-  }
-  return { left, top, right, bottom };
+  const box = {
+    left: Math.min(...xs),
+    top: Math.min(...ys),
+    right: Math.max(...xs),
+    bottom: Math.max(...ys),
+  };
+  return boxOnPage(box, width, height);
 }
 
 function readNativeSpans(value: unknown): TextSpan[] {
@@ -917,8 +1237,15 @@ function buildUtf16SpanIndex(text: string, unit: AzureIndexUnit): Utf16SpanIndex
   return { units, boundaries };
 }
 
-/** Single pass over elements to fill per-page element_ids / reading_order. */
-function assignPageElementOrders(pages: DocumentPage[], elements: DocumentElement[]): void {
+/**
+ * Single pass over elements to fill per-page element_ids / reading_order. What a paragraph, table or
+ * form field already shows, such as a checkbox, has no place of its own in the reading order.
+ */
+function assignPageElementOrders(
+  pages: DocumentPage[],
+  elements: DocumentElement[],
+  shownInText: ReadonlySet<string>
+): void {
   const locatedByPage = new Map<number, string[]>();
   const highLevelByPage = new Map<number, Array<{ id: string; start: number }>>();
   for (const page of pages) {
@@ -931,10 +1258,10 @@ function assignPageElementOrders(pages: DocumentPage[], elements: DocumentElemen
     const isLowLevel =
       element.kind === 'text' &&
       (element.role === 'word' || element.role === 'line' || element.role === 'symbol');
-    const start = elementStart(element);
     for (const pageNumber of pageNumbers) {
       locatedByPage.get(pageNumber)?.push(element.id);
-      if (!isLowLevel) {
+      if (!isLowLevel && !shownInText.has(element.id)) {
+        const start = elementStart(element, pageNumber);
         highLevelByPage.get(pageNumber)?.push({ id: element.id, start });
       }
     }
@@ -1037,7 +1364,8 @@ function spansInside(child: TextSpan[], parent: TextSpan[]): boolean {
   );
 }
 
-function elementStart(element: DocumentElement): number {
+/** Where the element starts in the text; a table, where its first cell on this page does. */
+function elementStart(element: DocumentElement, pageNumber: number): number {
   if (
     element.kind === 'text' ||
     element.kind === 'formula' ||
@@ -1047,6 +1375,18 @@ function elementStart(element: DocumentElement): number {
     return element.spans[0]?.start ?? Number.MAX_SAFE_INTEGER;
   }
   if (element.kind === 'key_value') return element.key.spans[0]?.start ?? Number.MAX_SAFE_INTEGER;
+  if (element.kind === 'figure') return element.caption_spans[0]?.start ?? Number.MAX_SAFE_INTEGER;
+  if (element.kind === 'table') {
+    const firstStart = (cells: TableCell[]) =>
+      cells.reduce(
+        (first, cell) => Math.min(first, cell.spans[0]?.start ?? first),
+        Number.MAX_SAFE_INTEGER
+      );
+    const onPage = element.cells.filter((cell) =>
+      cell.locations.some((location) => location.page_number === pageNumber)
+    );
+    return firstStart(onPage.length > 0 ? onPage : element.cells);
+  }
   return Number.MAX_SAFE_INTEGER;
 }
 

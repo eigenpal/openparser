@@ -325,24 +325,30 @@ const DateTimeParametersSchema = z
     }
   });
 
+const DecimalSeparatorSchema = z.enum(['.', ',']);
+const GroupingSeparatorSchema = z.enum([',', '.', ' ', '\u00a0']);
+type NumberSeparators = { decimalSeparator?: '.' | ','; groupingSeparator?: string };
+
+function requireDistinctSeparators(value: NumberSeparators, ctx: z.RefinementCtx): void {
+  if (value.groupingSeparator === (value.decimalSeparator ?? '.')) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['groupingSeparator'],
+      message: 'grouping and decimal separators must differ',
+    });
+  }
+}
+
 const NumericParametersSchema = z
   .object({
-    decimalSeparator: z.enum(['.', ',']).default('.'),
-    groupingSeparator: z.enum([',', '.', ' ', '\u00a0']).optional(),
+    decimalSeparator: DecimalSeparatorSchema.default('.'),
+    groupingSeparator: GroupingSeparatorSchema.optional(),
     prefixes: z.array(z.string().max(16)).max(16).default([]),
     suffixes: z.array(z.string().max(16)).max(16).default([]),
     accountingParentheses: z.boolean().default(false),
   })
   .strict()
-  .superRefine((value, ctx) => {
-    if (value.groupingSeparator === value.decimalSeparator) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['groupingSeparator'],
-        message: 'grouping and decimal separators must differ',
-      });
-    }
-  });
+  .superRefine(requireDistinctSeparators);
 
 function policyMap<T>(keyMax: number, maxKeys: number, schema: z.ZodType<T>) {
   return z
@@ -354,15 +360,21 @@ const QuantityParametersSchema = z
   .object({
     allowedUnits: policyMap(32, 16, z.string().min(1).max(32)),
     targetUnit: z.string().min(1).max(32),
+    decimalSeparator: DecimalSeparatorSchema.optional(),
+    groupingSeparator: GroupingSeparatorSchema.optional(),
   })
-  .strict();
+  .strict()
+  .superRefine(requireDistinctSeparators);
 
 const UnitConversionParametersSchema = z
   .object({
     sourceUnits: z.array(z.string().min(1).max(32)).min(1).max(32),
     targetUnit: z.string().min(1).max(32),
+    decimalSeparator: DecimalSeparatorSchema.optional(),
+    groupingSeparator: GroupingSeparatorSchema.optional(),
   })
-  .strict();
+  .strict()
+  .superRefine(requireDistinctSeparators);
 
 const CurrencyParametersSchema = z
   .object({
@@ -751,37 +763,126 @@ function outputDecimal(value: unknown): Decimal | undefined {
   return undefined;
 }
 
+/** Marks such as "¹" beside a number: after it, or before it unless they belong to a word ("CO₂ 5"). */
+const MARK_BESIDE_NUMBER =
+  /((?=\p{No})(?:(?<=\p{Nd}[\p{No}\s.,．，․﹒﹐︐]{0,16})|(?<![\p{L})]\p{No}{0,16})(?=[\p{No}\s.,．，․﹒﹐︐]{0,16}\p{Nd}))\p{No})/u;
+
+/** NFKC, except that a footnote mark does not become a digit of the number beside it: "5¹" is not 51. */
+function normalizedText(value: string): string {
+  return value
+    .split(MARK_BESIDE_NUMBER)
+    .map((part, index) => (index % 2 === 1 ? part : part.normalize('NFKC')))
+    .join('');
+}
+
+/** The form in which quotes and declared policy text are compared: "m²" and "m2" are the same. */
+function comparable(value: string): string {
+  return normalizedText(value).trim();
+}
+
+/** "¹" turns into the number 1, so it only matches as written. */
+function becomesNumber(declared: string): boolean {
+  const normalized = normalizedText(declared);
+  return normalized !== declared && /\d/.test(normalized) && !/\p{L}/u.test(normalized);
+}
+
+/**
+ * The value declared for a text. The closest spelling wins, so "mW" is not read
+ * as "MW" when both are declared. Undefined if equally close aliases disagree.
+ */
+function declaredValue<T>(
+  aliases: Record<string, T>,
+  text: string,
+  caseSensitive: boolean
+): T | undefined {
+  const forms = [
+    (value: string) => value.trim(),
+    comparable,
+    ...(caseSensitive ? [] : [(value: string) => comparable(value).toLocaleLowerCase('en-US')]),
+  ];
+  for (const [closeness, form] of forms.entries()) {
+    const values = new Set(
+      Object.entries(aliases)
+        .filter(
+          ([alias]) => form(alias) === form(text) && (closeness === 0 || !becomesNumber(alias))
+        )
+        .map(([, value]) => value)
+    );
+    if (values.size > 0) return values.size === 1 ? [...values][0] : undefined;
+  }
+  return undefined;
+}
+
+/** How a number is written with the declared separators, in text whose no-break spaces are plain. */
+function numberFormat({ decimalSeparator = '.', groupingSeparator }: NumberSeparators): {
+  pattern: string;
+  canonical(text: string): string;
+} {
+  const separator = groupingSeparator?.normalize('NFKC');
+  // "0.500" is never a grouped 500.
+  const integer = separator ? `(?:[1-9]\\d{0,2}(?:${escaped(separator)}\\d{3})+|\\d+)` : '\\d+';
+  return {
+    pattern: `[+\\u2212-]?${integer}(?:${escaped(decimalSeparator)}\\d+)?`,
+    canonical: (text) =>
+      (separator ? text.replaceAll(separator, '') : text)
+        .replace(decimalSeparator, '.')
+        .replace('\u2212', '-'),
+  };
+}
+
 function parseTrustedDecimal(
   quote: string,
   parameters: z.infer<typeof NumericParametersSchema>
 ): Decimal | undefined {
-  let text = quote.normalize('NFKC').trim();
+  let text = quote.trim();
   let negative = false;
-  if (parameters.accountingParentheses && text.startsWith('(') && text.endsWith(')')) {
+  if (parameters.accountingParentheses && /^[(（][^]*[)）]$/.test(text)) {
     negative = true;
     text = text.slice(1, -1).trim();
   }
-  const stripEdge = (values: string[], edge: 'prefix' | 'suffix') => {
-    const match = [...values]
-      .sort((a, b) => b.length - a.length)
-      .find((value) => (edge === 'prefix' ? text.startsWith(value) : text.endsWith(value)));
-    if (!match) return;
+  const stripEdge = (affixes: string[], edge: 'prefix' | 'suffix') => {
+    const longestAt = (value: string, candidates: string[]) =>
+      candidates
+        .toSorted((a, b) => b.length - a.length)
+        .find((affix) => (edge === 'prefix' ? value.startsWith(affix) : value.endsWith(affix)));
+    let source = text;
+    let match = longestAt(source, affixes);
+    if (!match) {
+      source = normalizedText(text);
+      match = longestAt(
+        source,
+        affixes.flatMap((affix) => {
+          const normalized = normalizedText(affix);
+          // A footnote mark "¹" must not take the last digit of "851".
+          const besideNumber = normalized.trim().at(edge === 'prefix' ? -1 : 0);
+          const readsAsNumber = normalized !== affix && /[\d.,+\u2212-]/.test(besideNumber ?? '');
+          return readsAsNumber ? [] : [normalized];
+        })
+      );
+    }
+    if (!match) return undefined;
     text =
       edge === 'prefix'
-        ? text.slice(match.length).trim()
-        : text.slice(0, text.length - match.length).trim();
+        ? source.slice(match.length).trim()
+        : source.slice(0, source.length - match.length).trim();
+    return match;
   };
-  stripEdge(parameters.prefixes, 'prefix');
+  const sign = /^[+\u2212-](?=\S)/.exec(text)?.[0];
+  if (!stripEdge(parameters.prefixes, 'prefix') && sign) {
+    // The sign may stand before the prefix, as in "-$5", but not before a second sign or a digit.
+    const signed = text;
+    text = signed.slice(1);
+    const prefix = stripEdge(parameters.prefixes, 'prefix');
+    text = prefix && !/[\d+\u2212-]/.test(prefix.normalize('NFKC')) ? sign + text : signed;
+  }
   stripEdge(parameters.suffixes, 'suffix');
-  const decimal = escaped(parameters.decimalSeparator);
-  const grouping = parameters.groupingSeparator ? escaped(parameters.groupingSeparator) : undefined;
-  const integer = grouping ? `(?:\\d{1,3}(?:${grouping}\\d{3})+|\\d+)` : '\\d+';
-  if (!new RegExp(`^[+-]?${integer}(?:${decimal}\\d+)?$`).test(text)) return undefined;
-  const canonical = text
-    .replaceAll(parameters.groupingSeparator ?? '\u0000', '')
-    .replace(parameters.decimalSeparator, '.');
+  text = comparable(text);
+  const number = numberFormat(parameters);
+  if (!new RegExp(`^${number.pattern}$`).test(text)) return undefined;
+  // "(-5)" does not say whether the parentheses negate the number again.
+  if (negative && /^[+\u2212-]/.test(text)) return undefined;
   try {
-    const parsed = new Decimal(canonical);
+    const parsed = new Decimal(number.canonical(text));
     return negative ? parsed.negated() : parsed;
   } catch {
     return undefined;
@@ -845,6 +946,121 @@ function prioritizeSourceFormats(formats: string[], preferred?: string): string[
   return [preferred, ...formats.filter((format) => format !== preferred)];
 }
 
+/**
+ * One spelling for spaces, line breaks and hyphens: "March 5,\n2026" is "March 5, 2026".
+ * No NFKC, which would turn the footnote mark in "3月²5日" into a digit of the date.
+ */
+function dateText(value: string): string {
+  return value
+    .normalize('NFC')
+    .trim()
+    .replace(/[\u2010\u2011]/g, '-')
+    .replace(/\s+/g, ' ');
+}
+
+/**
+ * Nothing if a declared format or locale cannot be used. An unknown locale such as "en_US" throws,
+ * and so does Luxon when a text matches a format whose units it cannot combine, as in "HH:mm a".
+ */
+function ifUsable<T>(read: () => T): T | undefined {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
+}
+
+/** The format without its quoted text. */
+function formatTokens(format: string): string {
+  return unquotedFormatChunks(format).join("'");
+}
+
+function hasMeridiem(tokens: string): boolean {
+  return /(?<!a)a(?!a)/.test(tokens);
+}
+
+/**
+ * Whether two formats could mean different times by the same text. 12-hour time without AM/PM leaves
+ * the half of the day open. A single "S" is whole milliseconds, so it takes ".5" for ".005".
+ */
+function changesMeaning(value: DateTime, source: string, target: string): boolean {
+  const halfDayOpen = (format: string) => /h/.test(format) && !hasMeridiem(format);
+  const bareMilliseconds = (format: string) => /(?<!S)S(?!S)/.test(format);
+  const [from, to] = [formatTokens(source), formatTokens(target)];
+  return (
+    (halfDayOpen(from) && !halfDayOpen(to)) ||
+    (value.millisecond > 0 &&
+      value.millisecond < 100 &&
+      bareMilliseconds(from) !== bareMilliseconds(to))
+  );
+}
+
+/** AM and PM as the locale writes them, which is all Luxon reads: "2:30 p.m." is "2:30 PM" in en-US. */
+function localMeridiem(text: string, locale: string): string {
+  return text.replace(/(?<!\p{L})([ap])\.? ?m\.?(?!\p{L})/giu, (written, half: string) => {
+    const hour = half.toLowerCase() === 'a' ? 9 : 19;
+    const local = DateTime.fromObject({ hour }, { locale }).toFormat('a');
+    // Not every language says AM and PM: in Albanian "p.d." is the morning.
+    return local.replace(/[.\s]/g, '').toLowerCase() === `${half.toLowerCase()}m` ? local : written;
+  });
+}
+
+/**
+ * The text with "Z" as a numeric offset, which is all Luxon reads and writes. "Z", "ZZ" and "ZZZ"
+ * in a format write it in three ways.
+ */
+function withNumericUtc(text: string): string[] {
+  // After a space, "z" can be a word, as in "14:30 z Bratislavy".
+  const utc = /(?:(?<=(?:\d|[AaPp]\.? ?[Mm]\.?) ?)Z|(?<=\d)z)(?![\p{L}\p{N}])/u;
+  return utc.test(text) ? ['+00:00', '+0', '+0000'].map((offset) => text.replace(utc, offset)) : [];
+}
+
+/** The quote read with one format, if the format writes the whole quote again. */
+function parseWholeDate(
+  quote: string,
+  format: string,
+  options: { locale: string; zone?: string; setZone: boolean }
+): DateTime | undefined {
+  // Luxon keeps a zone name as the quote writes it, so its case must stay exact.
+  const { zone: caseSensitive, offset: hasOffset } = inspectFormat(format);
+  const spelling = (text: string) =>
+    caseSensitive ? dateText(text) : dateText(text).toLowerCase();
+  const texts = [quote, dateText(quote)];
+  if (hasMeridiem(formatTokens(format))) {
+    // The space before AM or PM says nothing: "2:30PM" is "2:30 PM".
+    for (const space of ['', ' ']) {
+      const spaced = dateText(quote).replace(/(?<=\d) ?(?=[ap]\.? ?m\.?(?!\p{L}))/giu, space);
+      texts.push(localMeridiem(spaced, options.locale));
+    }
+  }
+  if (hasOffset) texts.push(...texts.flatMap(withNumericUtc));
+  return texts
+    .map((text) => ({ text, value: DateTime.fromFormat(text, format, options) }))
+    .find(({ text, value }) => value.isValid && spelling(value.toFormat(format)) === spelling(text))
+    ?.value;
+}
+
+// In the morning, so that 12-hour time without AM/PM reads back. `changesMeaning` covers that.
+const SAMPLE_TIME = DateTime.fromISO('2019-11-23T09:35:46.789', { zone: 'Asia/Tokyo' });
+
+/**
+ * Whether Luxon reads a time back from the format. "kk" passes for an hour in `inspectFormat`, but
+ * to Luxon it is the year of the ISO week, and it reads "14:30:05" as 00:30:05.
+ */
+function readsBack(kind: DateTimeKind, format: string, locale: string): boolean {
+  const components = inspectFormat(format);
+  const millisecond = components.millisecond ? SAMPLE_TIME.millisecond : 0;
+  const sample = SAMPLE_TIME.set({ millisecond }).setLocale(locale);
+  const value = ifUsable(() =>
+    DateTime.fromFormat(sample.toFormat(format), format, { locale, zone: 'UTC', setZone: true })
+  );
+  return (
+    value !== undefined &&
+    value.isValid &&
+    canonicalDateTime(kind, value, components) === canonicalDateTime(kind, sample, components)
+  );
+}
+
 const dateTimeValidator: TransformValidatorDescriptor = {
   ...dateTimeBase,
   verify({ quote, output, parameters, preferredSourceFormat }) {
@@ -870,25 +1086,28 @@ const dateTimeValidator: TransformValidatorDescriptor = {
       preferredSourceFormat && p.sourceFormats.includes(preferredSourceFormat)
         ? preferredSourceFormat
         : undefined;
-    const candidates = prioritizeSourceFormats(p.sourceFormats, preferred).flatMap((format) => {
-      const sourceComponents = inspectFormat(format);
-      if (
-        !formatHasRequiredKindTokens(p.kind, sourceComponents) ||
-        !formatHasRequiredKindTokens(p.kind, targetComponents) ||
-        !optionalTimeComponentsAlign(sourceComponents, targetComponents)
-      ) {
-        return [];
-      }
-      const value = DateTime.fromFormat(quote, format, {
-        locale: p.locale,
-        zone,
-        setZone: p.zonePolicy !== 'civil',
-      });
-      if (!value.isValid || value.toFormat(format) !== quote) return [];
-      if (p.zonePolicy === 'named' && value.getPossibleOffsets().length !== 1) return [];
-      return [{ value, format, components: sourceComponents }];
-    });
-    if (!candidates.length) {
+    // One unusable format voids the check: it may have matched the quote, as a competing reading.
+    const candidates = ifUsable(() =>
+      prioritizeSourceFormats(p.sourceFormats, preferred).flatMap((format) => {
+        const sourceComponents = inspectFormat(format);
+        if (
+          !formatHasRequiredKindTokens(p.kind, sourceComponents) ||
+          !formatHasRequiredKindTokens(p.kind, targetComponents) ||
+          !optionalTimeComponentsAlign(sourceComponents, targetComponents)
+        ) {
+          return [];
+        }
+        const value = parseWholeDate(quote, format, {
+          locale: p.locale,
+          zone,
+          setZone: p.zonePolicy !== 'civil',
+        });
+        if (!value) return [];
+        if (p.zonePolicy === 'named' && value.getPossibleOffsets().length !== 1) return [];
+        return [{ value, format, components: sourceComponents }];
+      })
+    );
+    if (!candidates?.length) {
       return proof(dateTimeBase, 'not_applicable', p, {
         checks: {
           sourceTokensValid: true,
@@ -901,19 +1120,62 @@ const dateTimeValidator: TransformValidatorDescriptor = {
         zone,
       });
     }
+    if (candidates.some(({ value, format }) => changesMeaning(value, format, p.targetFormat))) {
+      return proof(dateTimeBase, 'not_applicable', p, {
+        checks: {
+          sourceTokensValid: true,
+          targetTokensValid: true,
+          fullSourceConsumed: true,
+          sourceRoundTrip: true,
+          unambiguous: false,
+        },
+        locale: p.locale,
+        zone,
+      });
+    }
     const canonical = candidates.map(({ value, components }) =>
       canonicalDateTime(p.kind, value, components)
     );
     const converged = new Set(canonical).size === 1;
     const rendered = candidates[0]!.value.toFormat(p.targetFormat);
-    const target = DateTime.fromFormat(rendered, p.targetFormat, {
-      locale: p.locale,
-      zone,
-      setZone: p.zonePolicy !== 'civil',
-    });
-    const targetRoundTrip = target.isValid && target.toFormat(p.targetFormat) === rendered;
-    const exactOutput = output === rendered;
+    const target = ifUsable(() =>
+      DateTime.fromFormat(rendered, p.targetFormat, {
+        locale: p.locale,
+        zone,
+        setZone: p.zonePolicy !== 'civil',
+      })
+    );
+    if (!target) {
+      return proof(dateTimeBase, 'not_applicable', p, {
+        checks: { sourceTokensValid: true, targetTokensValid: false },
+        locale: p.locale,
+        zone,
+      });
+    }
+    // The time must survive too: "hh:mm:ss" writes 14:30 as 02:30, which reads back as the morning.
+    const targetRoundTrip =
+      target.isValid &&
+      target.toFormat(p.targetFormat) === rendered &&
+      canonicalDateTime(p.kind, target, targetComponents) === canonical[0];
+    // "Z" is the usual way to write UTC, also where the target format writes "+00:00".
+    const exactOutput =
+      output === rendered || (targetComponents.offset && withNumericUtc(output).includes(rendered));
     const result = converged && targetRoundTrip && exactOutput ? 'verified' : 'contradicted';
+    // Only a confirmation is withdrawn: without a contradiction, a value that stands in the text
+    // as it is could pass.
+    if (result === 'verified') {
+      const sourceTokensValid = candidates.every(({ format }) =>
+        readsBack(p.kind, format, p.locale)
+      );
+      const targetTokensValid = readsBack(p.kind, p.targetFormat, p.locale);
+      if (!sourceTokensValid || !targetTokensValid) {
+        return proof(dateTimeBase, 'not_applicable', p, {
+          checks: { sourceTokensValid, targetTokensValid },
+          locale: p.locale,
+          zone,
+        });
+      }
+    }
     const matchedSourceFormat =
       preferred && candidates.some((candidate) => candidate.format === preferred)
         ? preferred
@@ -1000,29 +1262,30 @@ const quantityValidator: TransformValidatorDescriptor = {
     if (!parsed.success || !right) {
       return proof(quantityBase, 'not_applicable', {}, { checks: { parametersValid: false } });
     }
-    const aliases = Object.keys(parsed.data.allowedUnits).sort((a, b) => b.length - a.length);
-    const match = quote
-      .normalize('NFKC')
-      .trim()
-      .match(new RegExp(`^([+-]?\\d+(?:\\.\\d+)?)\\s*(${aliases.map(escaped).join('|')})$`, 'i'));
-    if (!match) {
+    const number = numberFormat(parsed.data);
+    // A unit that starts with a digit, such as "10^9/L", needs a space before it.
+    const quantity = new RegExp(`^(${number.pattern})(?:\\s+|(?![\\d.]|,\\d))(.+)$`);
+    // The original spelling comes first: it still tells "m²" from "m2".
+    const read = [quote.trim(), comparable(quote)].flatMap((text) => {
+      const match = text.match(quantity);
+      const unit = match && declaredValue(parsed.data.allowedUnits, match[2]!, false);
+      return match && unit ? [{ magnitude: number.canonical(match[1]!), unit }] : [];
+    })[0];
+    if (!read) {
       return proof(quantityBase, 'not_applicable', parsed.data, {
         checks: { wholeQuoteMatched: false },
       });
     }
-    const canonicalUnit = Object.entries(parsed.data.allowedUnits).find(
-      ([alias]) => alias.toLocaleLowerCase('en-US') === match[2]!.toLocaleLowerCase('en-US')
-    )?.[1];
-    const exact = canonicalUnit === parsed.data.targetUnit && new Decimal(match[1]!).eq(right);
+    const exact = read.unit === parsed.data.targetUnit && new Decimal(read.magnitude).eq(right);
     return proof(quantityBase, exact ? 'verified' : 'contradicted', parsed.data, {
       operands: {
-        magnitude: match[1]!,
-        sourceUnit: canonicalUnit!,
+        magnitude: read.magnitude,
+        sourceUnit: read.unit,
         targetUnit: parsed.data.targetUnit,
       },
       checks: {
         wholeQuoteMatched: true,
-        acceptedUnit: Boolean(canonicalUnit),
+        acceptedUnit: true,
         exactMagnitude: exact,
       },
     });
@@ -1046,6 +1309,8 @@ const UNIT_RATIOS: Record<string, { dimension: string; baseRatio: string }> = {
   kg: { dimension: 'mass', baseRatio: '1000' },
   lb: { dimension: 'mass', baseRatio: '453.59237' },
 };
+const unitRatio = (unit: string) =>
+  Object.hasOwn(UNIT_RATIOS, unit) ? UNIT_RATIOS[unit] : undefined;
 
 const unitBase = descriptorBase({
   operation: 'unit_conversion',
@@ -1069,13 +1334,11 @@ const unitValidator: TransformValidatorDescriptor = {
     if (!parsed.success || !right) {
       return proof(unitBase, 'not_applicable', {}, { checks: { parametersValid: false } });
     }
-    const match = quote
-      .normalize('NFKC')
-      .trim()
-      .match(/^([+-]?\d+(?:\.\d+)?)\s*([A-Za-z]+)$/);
+    const number = numberFormat(parsed.data);
+    const match = comparable(quote).match(new RegExp(`^(${number.pattern})\\s*([A-Za-z]+)$`));
     const sourceUnit = match?.[2];
-    const source = sourceUnit ? UNIT_RATIOS[sourceUnit] : undefined;
-    const target = UNIT_RATIOS[parsed.data.targetUnit];
+    const source = sourceUnit ? unitRatio(sourceUnit) : undefined;
+    const target = unitRatio(parsed.data.targetUnit);
     if (
       !match ||
       !sourceUnit ||
@@ -1093,11 +1356,12 @@ const unitValidator: TransformValidatorDescriptor = {
         checks: { sameDimension: false },
       });
     }
-    const converted = new Decimal(match[1]!).mul(source.baseRatio).div(target.baseRatio);
+    const sourceMagnitude = number.canonical(match[1]!);
+    const converted = new Decimal(sourceMagnitude).mul(source.baseRatio).div(target.baseRatio);
     const exact = converted.eq(right);
     return proof(unitBase, exact ? 'verified' : 'contradicted', parsed.data, {
       operands: {
-        sourceMagnitude: match[1]!,
+        sourceMagnitude,
         sourceUnit,
         targetMagnitude: converted.toString(),
         targetUnit: parsed.data.targetUnit,
@@ -1118,27 +1382,84 @@ function findBoundedTokens(text: string, token: string): number[] {
   return indices;
 }
 
+/** Currency codes that are also English words, as in "All prices in USD". */
+const WORD_CURRENCY_CODES = new Set('ALL BAM COP CUP GEL MAD MOP PEN TOP TRY'.split(' '));
+
+/**
+ * A code may touch its number, as in "USD500", but not be part of a longer word or
+ * have letters on the other side of the number ("A5CAD3"). A code in lower or mixed
+ * case that is also a word is prose if another word follows it and no number precedes it,
+ * and not a code at all if it touches a digit ("12cup").
+ */
+function findCurrencyCodes(text: string, code: string): Array<{ index: number; prose: boolean }> {
+  const found: Array<{ index: number; prose: boolean }> = [];
+  for (const match of text.matchAll(new RegExp(escaped(code), 'gi'))) {
+    const index = match.index!;
+    const before = text.slice(Math.max(0, index - 32), index);
+    const after = text.slice(index + code.length, index + code.length + 32);
+    if (/[A-Za-z]$|[A-Za-z][\d.,]*\d$/.test(before)) continue;
+    if (/^[A-Za-z]|^\d[\d.,]*[A-Za-z]/.test(after)) continue;
+    if (/\d$/.test(before) && /^\d/.test(after)) continue;
+    const isWord = WORD_CURRENCY_CODES.has(code) && match[0] !== code;
+    if (isWord && (/\d$/.test(before) || /^\d/.test(after))) continue;
+    found.push({ index, prose: isWord && !/\d\s*$/.test(before) && /^\s+\p{L}/u.test(after) });
+  }
+  return found;
+}
+
+/**
+ * Declared currency text in the form of the normalized quote. If several entries
+ * become the same text, such as "￥" and "¥", the one written in the quote counts;
+ * without a single one all of their codes do, so that the signals conflict.
+ */
+function currencyTokens(
+  declared: Record<string, string>,
+  quote: string
+): Array<{ token: string; codes: string[] }> {
+  const groups = new Map<string, Array<[string, string]>>();
+  for (const entry of Object.entries(declared)) {
+    const token = entry[0].normalize('NFKC');
+    const becameNumber = token !== entry[0] && /\d/.test(token);
+    if (token.trim() && !becameNumber) groups.set(token, [...(groups.get(token) ?? []), entry]);
+  }
+  return [...groups].map(([token, entries]) => {
+    const written = entries.filter(([spelling]) => quote.includes(spelling));
+    return { token, codes: (written.length === 1 ? written : entries).map(([, code]) => code) };
+  });
+}
+
 function collectCurrencySignals(
-  text: string,
+  quote: string,
   parameters: z.infer<typeof CurrencyParametersSchema>
 ): CurrencySignal[] {
+  // No number is read here, so a mark may become a digit, except beside a currency code.
+  const text = quote.normalize('NFKC').trim();
+  const marksKept = quote
+    .split(/(\p{No})/u)
+    .map((part, index) => (index % 2 === 1 ? part : part.normalize('NFKC')))
+    .join('');
   const signals: CurrencySignal[] = [];
+  const prose: CurrencySignal[] = [];
+  let spelledInLetters = false;
   const isoCodes = new Set([...ISO_4217_CODES, ...parameters.acceptedCodes]);
   for (const code of isoCodes) {
-    for (const index of findBoundedTokens(text, code)) {
-      signals.push({ code: code.toUpperCase(), index, kind: 'iso' });
+    for (const found of findCurrencyCodes(marksKept, code)) {
+      const signal = { code: code.toUpperCase(), index: found.index, kind: 'iso' as const };
+      (found.prose ? prose : signals).push(signal);
+      spelledInLetters ||= !found.prose;
     }
   }
-  for (const [alias, code] of Object.entries(parameters.aliases)) {
-    for (const index of findBoundedTokens(text, alias)) {
-      signals.push({ code, index, kind: 'alias' });
+  for (const { token, codes } of currencyTokens(parameters.aliases, quote)) {
+    for (const index of findBoundedTokens(text, token)) {
+      signals.push(...codes.map((code) => ({ code, index, kind: 'alias' as const })));
+      spelledInLetters ||= /\p{L}/u.test(token);
     }
   }
   const covered = new Array<boolean>(text.length).fill(false);
-  const symbols = Object.entries(parameters.symbolMap).toSorted(
-    (left, right) => right[0].length - left[0].length
+  const symbols = currencyTokens(parameters.symbolMap, quote).toSorted(
+    (left, right) => right.token.length - left.token.length
   );
-  for (const [symbol, code] of symbols) {
+  for (const { token: symbol, codes } of symbols) {
     let from = 0;
     while (from <= text.length - symbol.length) {
       const index = text.indexOf(symbol, from);
@@ -1146,12 +1467,17 @@ function collectCurrencySignals(
       from = index + 1;
       const before = index === 0 ? '' : text[index - 1]!;
       if (/\p{L}/u.test(before)) continue;
+      // "₨" is compared as "Rs", which must not match the start of a word.
+      const after = text[index + symbol.length] ?? '';
+      const spelledOut = !Object.hasOwn(parameters.symbolMap, symbol);
+      if (spelledOut && /\p{L}$/u.test(symbol) && /\p{L}/u.test(after)) continue;
       if (covered.slice(index, index + symbol.length).some(Boolean)) continue;
       for (let i = index; i < index + symbol.length; i += 1) covered[i] = true;
-      signals.push({ code, index, kind: 'symbol' });
+      signals.push(...codes.map((code) => ({ code, index, kind: 'symbol' as const })));
     }
   }
-  return signals;
+  // A symbol such as "$" is weak evidence, so even a word that may be a currency casts doubt on it.
+  return signals.length > 0 && !spelledInLetters ? [...signals, ...prose] : signals;
 }
 
 const currencyBase = descriptorBase({
@@ -1176,9 +1502,8 @@ const currencyValidator: TransformValidatorDescriptor = {
     if (!parsed.success || typeof output !== 'string') {
       return proof(currencyBase, 'not_applicable', {}, { checks: { parametersValid: false } });
     }
-    const text = quote.normalize('NFKC').trim();
     const accepted = new Set(parsed.data.acceptedCodes);
-    const signals = collectCurrencySignals(text, parsed.data);
+    const signals = collectCurrencySignals(quote, parsed.data);
     const codes = [...new Set(signals.map((signal) => signal.code))];
     if (codes.length > 1) {
       return proof(currencyBase, 'not_applicable', parsed.data, {
@@ -1222,19 +1547,15 @@ const booleanValidator: TransformValidatorDescriptor = {
     if (!parsed.success || typeof output !== 'boolean') {
       return proof(booleanBase, 'not_applicable', {}, { checks: { parametersValid: false } });
     }
-    const normalize = (value: string) =>
-      parsed.data.caseSensitive ? value : value.toLocaleLowerCase('en-US');
-    const match = Object.entries(parsed.data.aliases).find(
-      ([alias]) => normalize(alias) === normalize(quote.normalize('NFKC').trim())
-    );
-    if (!match) {
+    const mapped = declaredValue(parsed.data.aliases, quote, parsed.data.caseSensitive);
+    if (mapped === undefined) {
       return proof(booleanBase, 'not_applicable', parsed.data, {
         checks: { wholeQuoteMatched: false },
       });
     }
-    const exact = match[1] === output;
+    const exact = mapped === output;
     return proof(booleanBase, exact ? 'verified' : 'contradicted', parsed.data, {
-      operands: { mappedValue: match[1], output },
+      operands: { mappedValue: mapped, output },
       checks: { wholeQuoteMatched: true, exactOutput: exact },
     });
   },
@@ -1281,7 +1602,13 @@ const textValidator: TransformValidatorDescriptor = {
     if (!parsed.success || typeof output !== 'string') {
       return proof(textBase, 'not_applicable', {}, { checks: { parametersValid: false } });
     }
-    const normalized = applyTextOperations(quote, parsed.data);
+    const normalized = ifUsable(() => applyTextOperations(quote, parsed.data));
+    if (normalized === undefined) {
+      return proof(textBase, 'not_applicable', parsed.data, {
+        checks: { operationsApplied: false },
+        locale: parsed.data.locale,
+      });
+    }
     const exact = output === normalized;
     return proof(textBase, exact ? 'verified' : 'contradicted', parsed.data, {
       operands: { sourceHash: sha256Operand(quote), outputHash: sha256Operand(output) },
@@ -1312,20 +1639,16 @@ const enumValidator: TransformValidatorDescriptor = {
     if (!parsed.success || (typeof output !== 'string' && typeof output !== 'number')) {
       return proof(enumBase, 'not_applicable', {}, { checks: { parametersValid: false } });
     }
-    const normalize = (value: string) =>
-      parsed.data.caseSensitive ? value : value.toLocaleLowerCase('en-US');
-    const match = Object.entries(parsed.data.aliases).find(
-      ([alias]) => normalize(alias) === normalize(quote.normalize('NFKC').trim())
-    );
-    if (!match) {
+    const mapped = declaredValue(parsed.data.aliases, quote, parsed.data.caseSensitive);
+    if (mapped === undefined) {
       return proof(enumBase, 'not_applicable', parsed.data, {
         checks: { wholeQuoteMatched: false },
       });
     }
-    const exact = match[1] === output;
+    const exact = mapped === output;
     return proof(enumBase, exact ? 'verified' : 'contradicted', parsed.data, {
       operands: {
-        mappedValue: typeof match[1] === 'string' ? boundedOperand(match[1]) : match[1],
+        mappedValue: typeof mapped === 'string' ? boundedOperand(mapped) : mapped,
         output: typeof output === 'string' ? boundedOperand(output) : output,
       },
       checks: { wholeQuoteMatched: true, exactOutput: exact },

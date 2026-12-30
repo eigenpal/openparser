@@ -609,3 +609,29 @@ describe('readDataInfoPages', () => {
     ).toEqual([{ number: 1, width: 1224, height: 1584 }, undefined]);
   });
 });
+
+test.each(['table', 'chart'])('a %s keeps its caption and the note under it', (block_label) => {
+  const parsed = mapLayoutResultsToParsedDocument({
+    documentId: 'doc-caption',
+    pages: [{ number: 1, width: 100, height: 100 }],
+    layoutResults: [
+      {
+        prunedResult: {
+          parsing_res_list: [
+            {
+              block_id: 0,
+              block_label,
+              block_content:
+                '<table><caption>In thousands of EUR</caption><tr><td>Total</td></tr></table>Unaudited',
+              block_bbox: [0, 0, 100, 50],
+            },
+          ],
+        },
+      },
+    ],
+  });
+
+  expect(ParsedDocumentSchema.parse(parsed).markdown).toContain(
+    'In thousands of EUR\n\n<table><tr><td>Total</td></tr></table>\n\nUnaudited'
+  );
+});

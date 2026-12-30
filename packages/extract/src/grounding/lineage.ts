@@ -18,6 +18,7 @@ import type {
   Geometry,
   ParsedDocument,
   TableCell,
+  TextSpan,
 } from '@openparser/schema';
 import type {
   ExtractionCitation,
@@ -391,11 +392,11 @@ function wordEvidenceFor(
   cell: TableCell | undefined,
   doc: ParsedDocument,
   childrenByParent: ReadonlyMap<string, ReadonlySet<string>>
-): Array<Extract<DocumentElement, { kind: 'text' }> & { confidence: Confidence }> {
+): ScoredWord[] {
   if (source.kind === 'table' && cell === undefined) return [];
-  const sourceSpans = cell?.spans ?? (source.kind === 'text' ? source.spans : []);
+  const sourceSpans = cell?.spans ?? ownSpans(source);
   const descendantIds = new Set<string>();
-  const pending = [...(childrenByParent.get(source.id) ?? [])];
+  const pending = cell ? [...cell.element_ids] : [...(childrenByParent.get(source.id) ?? [])];
   while (pending.length > 0) {
     const id = pending.pop()!;
     if (descendantIds.has(id)) continue;
@@ -403,30 +404,34 @@ function wordEvidenceFor(
     pending.push(...(childrenByParent.get(id) ?? []));
   }
 
-  return doc.elements.flatMap((element) => {
-    if (
-      element.kind !== 'text' ||
-      (element.role !== 'word' && element.role !== 'symbol') ||
-      !element.confidence
-    ) {
-      return [];
-    }
-    const matchesCell =
-      cell === undefined ||
-      (cell.element_ids.length > 0
-        ? cell.element_ids.includes(element.id)
-        : cell.spans.length > 0 && spansOverlap(cell.spans, element.spans));
-    if (
-      !matchesCell ||
-      (cell === undefined &&
-        !descendantIds.has(element.id) &&
-        (sourceSpans.length === 0 || !spansOverlap(sourceSpans, element.spans)))
-    ) {
-      return [];
-    }
-    if (!element.text?.trim()) return [];
-    return [element as typeof element & { confidence: Confidence }];
-  });
+  const words = doc.elements.filter(isScoredWord);
+  const inSpans = (word: ScoredWord) =>
+    sourceSpans.length > 0 && spansOverlap(sourceSpans, word.spans);
+  if (!cell) return words.filter((word) => descendantIds.has(word.id) || inSpans(word));
+
+  // The words a cell lists take precedence over overlapping spans. A provider can also list the
+  // paragraphs of a cell, which can have more words than the cell, so its spans come first.
+  const listedIds = new Set(cell.element_ids);
+  const listed = words.filter((word) => listedIds.has(word.id));
+  if (listed.length > 0) return listed;
+  const own = words.filter(inSpans);
+  return own.length > 0 ? own : words.filter((word) => descendantIds.has(word.id));
+}
+
+function ownSpans(element: DocumentElement): TextSpan[] {
+  if (element.kind === 'text') return element.spans;
+  return element.kind === 'key_value' ? [...element.key.spans, ...element.value.spans] : [];
+}
+
+type ScoredWord = Extract<DocumentElement, { kind: 'text' }> & { confidence: Confidence };
+
+function isScoredWord(element: DocumentElement): element is ScoredWord {
+  return (
+    element.kind === 'text' &&
+    (element.role === 'word' || element.role === 'symbol') &&
+    element.confidence !== undefined &&
+    element.text.trim() !== ''
+  );
 }
 
 function evidenceSelector(input: {

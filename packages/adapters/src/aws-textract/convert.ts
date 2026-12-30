@@ -67,10 +67,11 @@ export function mapAwsTextractToParsedDocument(
 
   addTextBlocks(response.blocks, elements, nativeToElement);
   addLayoutBlocks(response.blocks, blocksById, elements, nativeToElement);
+  // Before tables and fields, which name their checkboxes.
+  addSignaturesAndMarks(response.blocks, elements, nativeToElement);
   addTables(response.blocks, blocksById, elements, nativeToElement, consumedNativeIds);
   addKeyValues(response.blocks, blocksById, elements, nativeToElement, consumedNativeIds);
   addQueries(response.blocks, blocksById, elements, nativeToElement, consumedNativeIds);
-  addSignaturesAndMarks(response.blocks, elements, nativeToElement);
   addOtherSemanticBlocks(response.blocks, blocksById, elements, nativeToElement, consumedNativeIds);
   addRelationships(response.blocks, nativeToElement, relations);
 
@@ -84,6 +85,27 @@ export function mapAwsTextractToParsedDocument(
       else elementsByPage.set(pageNumber, [element]);
     }
   }
+  // AWS can return an answer without a location. Its page is then all there is to place it by.
+  const queryPages = new Map<string, number | undefined>();
+  for (const block of response.blocks) {
+    if (block.BlockType !== 'QUERY') continue;
+    for (const id of relationships(block, 'ANSWER')) queryPages.set(id, readInteger(block.Page));
+  }
+  for (const element of elements) {
+    if (element.kind !== 'query_answer' || element.locations.length > 0) continue;
+    const answerId = element.source?.native_id ?? '';
+    const pageNumber = readInteger(blocksById.get(answerId)?.Page) ?? queryPages.get(answerId) ?? 1;
+    const pageElements = elementsByPage.get(pageNumber);
+    if (pageElements) pageElements.push(element);
+    else elementsByPage.set(pageNumber, [element]);
+  }
+
+  const elementById = new Map(elements.map((element) => [element.id, element]));
+  const wordIdsOf = cachedWordIds(blocksById, elementById);
+  // Elements that now stand on their own in reading order. A layout block no longer contains them,
+  // because readers leave out what a block contains.
+  const placedIds = new Set<string>();
+  const releasedByLayoutBlock = new Set<string>();
 
   const pages: DocumentPage[] = Array.from({ length: response.page_count }, (_, index) => {
     const number = index + 1;
@@ -113,16 +135,119 @@ export function mapAwsTextractToParsedDocument(
       rotation_degrees: 0,
       languages: [],
       element_ids: pageElements.map((element) => element.id),
-      reading_order: (layoutOrder.length > 0
-        ? layoutOrder
-        : lineOrder.length > 0
-          ? lineOrder
-          : highLevel.length > 0
-            ? highLevel
-            : pageElements
+      reading_order: (layoutOrder.length > 0 || lineOrder.length > 0
+        ? placeAnalysis(layoutOrder.length > 0 ? layoutOrder : lineOrder, pageElements, number)
+        : highLevel.length > 0
+          ? highLevel
+          : pageElements
       ).map((element) => element.id),
     };
   });
+
+  /** Adds what AWS found besides the text: tables, form fields, signatures and answers to queries. */
+  function placeAnalysis(
+    order: DocumentElement[],
+    pageElements: DocumentElement[],
+    pageNumber: number
+  ): DocumentElement[] {
+    const blocks = placeTablesAndFields(order, pageElements, pageNumber);
+    const present = new Set(blocks);
+    const result = placeSignatures(
+      blocks,
+      pageElements.filter((element) => element.kind === 'signature' && !present.has(element)),
+      pageNumber
+    );
+    const answers = pageElements.filter(
+      (element) =>
+        element.kind === 'query_answer' && element.answer?.text.trim() && !present.has(element)
+    );
+    for (const element of result) if (element.kind === 'signature') placedIds.add(element.id);
+    return [...result, ...answers];
+  }
+
+  /**
+   * Layout blocks and lines carry the text of tables and form fields as loose words. Put each table
+   * and field where its first words are, and leave out what they hold completely.
+   */
+  function placeTablesAndFields(
+    order: DocumentElement[],
+    pageElements: DocumentElement[],
+    pageNumber: number
+  ): DocumentElement[] {
+    const pending = pageElements.filter(
+      (table) => table.kind === 'table' && table.cells.some((cell) => cell.text.trim())
+    );
+    const tableWords = new Set(pending.flatMap(wordIdsOf));
+    for (const field of pageElements) {
+      if (field.kind !== 'key_value' || !(field.key.text.trim() || field.value.text.trim())) {
+        continue;
+      }
+      // A field that runs over to another page belongs to the page of its key.
+      if (field.locations[0]?.page_number !== pageNumber) continue;
+      const wordIds = wordIdsOf(field);
+      // A field inside a table is already there, in its cells.
+      if (wordIds.length > 0 && wordIds.every((wordId) => tableWords.has(wordId))) continue;
+      pending.push(field);
+    }
+    if (pending.length === 0) return order;
+    const holdersByWord = new Map<string, DocumentElement[]>();
+    for (const holder of pending) {
+      for (const wordId of wordIdsOf(holder)) {
+        const holders = holdersByWord.get(wordId);
+        if (holders) holders.push(holder);
+        else holdersByWord.set(wordId, [holder]);
+      }
+    }
+    const pendingIds = new Set(pending.map((element) => element.id));
+
+    // A layout table can also hold lines that are in no cell, such as a unit or a source note.
+    const pageElementIds = new Set(pageElements.map((element) => element.id));
+    const orderedIds = new Set(order.map((element) => element.id));
+    const blocks = order.flatMap((element) => {
+      if (
+        (element.source?.native_type !== 'LAYOUT_TABLE' &&
+          element.source?.native_type !== 'LAYOUT_KEY_VALUE') ||
+        !wordIdsOf(element).some((wordId) => holdersByWord.has(wordId))
+      ) {
+        return [element];
+      }
+      const children = relationships(blocksById.get(element.source.native_id!)!, 'CHILD');
+      const childElements = children
+        .map((childId) => elementById.get(nativeToElement.get(childId) ?? ''))
+        .filter((child) => child !== undefined)
+        .filter((child) => pageElementIds.has(child.id));
+      // Without an element on the page for every child, only the block's own text is complete.
+      if (childElements.length < children.length) return [element];
+      for (const child of childElements) releasedByLayoutBlock.add(`${element.id}\0${child.id}`);
+      return childElements.filter((child) => {
+        if (orderedIds.has(child.id)) return false;
+        orderedIds.add(child.id);
+        return true;
+      });
+    });
+
+    const placed = new Set<string>();
+    const result: DocumentElement[] = [];
+    const place = (element: DocumentElement) => {
+      if (placed.has(element.id)) return;
+      placed.add(element.id);
+      placedIds.add(element.id);
+      result.push(element);
+    };
+    for (const block of blocks) {
+      if (block.kind === 'table' || pendingIds.has(block.id)) {
+        place(block);
+        continue;
+      }
+      const wordIds = wordIdsOf(block);
+      if (wordIds.length === 0 || !wordIds.every((wordId) => holdersByWord.has(wordId))) {
+        result.push(block);
+      }
+      for (const wordId of wordIds) holdersByWord.get(wordId)?.forEach(place);
+    }
+    pending.forEach(place);
+    return result;
+  }
 
   const pageLines = new Map<number, string[]>();
   for (const element of elements) {
@@ -136,6 +261,22 @@ export function mapAwsTextractToParsedDocument(
     .sort(([left], [right]) => left - right)
     .map(([, lines]) => lines.join('\n'))
     .join('\n\n');
+
+  // The words of a placed table or field are how a reader finds the box of a quote in it.
+  for (const element of elements) {
+    if (!placedIds.has(element.id)) continue;
+    for (const wordId of referencedElementIds(element)) {
+      relations.push({ type: 'contains', from_id: element.id, to_id: wordId });
+    }
+  }
+  const documentRelations = dedupeRelations(relations).filter(
+    (relation) =>
+      relation.type !== 'contains' ||
+      // The text of a table or field already shows its checkboxes.
+      (elementById.get(relation.to_id)?.kind !== 'selection_mark' &&
+        !placedIds.has(relation.to_id) &&
+        !releasedByLayoutBlock.has(`${relation.from_id}\0${relation.to_id}`))
+  );
 
   const operation = response.operation ?? 'analyze_document';
   const capabilities =
@@ -154,11 +295,11 @@ export function mapAwsTextractToParsedDocument(
         operation,
       },
       text,
-      markdown: renderCanonicalMarkdown({ pages, elements, relations }),
+      markdown: renderCanonicalMarkdown({ pages, elements, relations: documentRelations }),
       pages,
       elements,
       text_annotations: [],
-      relations: dedupeRelations(relations),
+      relations: documentRelations,
       assets: [],
     },
     capabilities
@@ -390,7 +531,10 @@ function addKeyValues(
     nativeToElement.set(nativeId, id);
     consumed.add(nativeId);
     const valueId = valueBlock ? readString(valueBlock.Id) : undefined;
-    if (valueId) consumed.add(valueId);
+    if (valueId) {
+      nativeToElement.set(valueId, id);
+      consumed.add(valueId);
+    }
   }
 }
 
@@ -667,6 +811,90 @@ function descendantNativeIds(
     } else {
       pending.push(...relationships(child, 'CHILD'));
     }
+  }
+  return result;
+}
+
+/** The elements a table's cells or a form field name as their content. */
+function referencedElementIds(element: DocumentElement): string[] {
+  if (element.kind === 'table') return element.cells.flatMap((cell) => cell.element_ids);
+  if (element.kind === 'key_value') {
+    return [...element.key.element_ids, ...element.value.element_ids];
+  }
+  return [];
+}
+
+/** A signature has no text to place it by, so it follows the nearest block that starts above it. */
+function placeSignatures(
+  order: DocumentElement[],
+  signatures: DocumentElement[],
+  pageNumber: number
+): DocumentElement[] {
+  const boxOf = (element: DocumentElement) =>
+    element.locations.find((location) => location.page_number === pageNumber)?.bbox;
+  const result = [...order];
+  for (const signature of signatures) {
+    const box = boxOf(signature);
+    if (!box) continue;
+    const middle = (box.top + box.bottom) / 2;
+    let after = -1;
+    let best = { sameColumn: false, top: -1 };
+    for (const [index, element] of result.entries()) {
+      const candidate = boxOf(element);
+      if (!candidate || candidate.top > middle) continue;
+      const sameColumn = candidate.left < box.right && candidate.right > box.left;
+      const nearer = sameColumn === best.sameColumn ? candidate.top >= best.top : sameColumn;
+      if (!nearer) continue;
+      after = index;
+      best = { sameColumn, top: candidate.top };
+    }
+    result.splice(after + 1, 0, signature);
+  }
+  return result;
+}
+
+/**
+ * The ids of the words in an element, which is how a table, a form field, a line and a layout block
+ * share their text. A table has only the words of its cells. Text without words counts as a word of its own.
+ */
+function cachedWordIds(
+  blocksById: Map<string, Record<string, unknown>>,
+  elementById: Map<string, DocumentElement>
+): (element: DocumentElement) => string[] {
+  const cache = new Map<string, string[]>();
+  return (element) => {
+    let wordIds = cache.get(element.id);
+    if (!wordIds) {
+      const nativeId = element.source?.native_id;
+      wordIds =
+        element.kind === 'table' || element.kind === 'key_value'
+          ? referencedElementIds(element).flatMap(
+              (id) => elementById.get(id)?.source?.native_id ?? []
+            )
+          : nativeId === undefined
+            ? []
+            : element.kind === 'selection_mark'
+              ? [nativeId]
+              : textLeafIds(nativeId, blocksById);
+      cache.set(element.id, wordIds);
+    }
+    return wordIds;
+  };
+}
+
+function textLeafIds(nativeId: string, blocksById: Map<string, Record<string, unknown>>): string[] {
+  const result: string[] = [];
+  const pending = [nativeId];
+  const visited = new Set<string>();
+  while (pending.length > 0) {
+    const id = pending.pop()!;
+    if (visited.has(id)) continue;
+    visited.add(id);
+    const block = blocksById.get(id);
+    if (!block) continue;
+    const children = relationships(block, 'CHILD');
+    if (children.length > 0) pending.push(...children.reverse());
+    else if (readString(block.Text)) result.push(id);
   }
   return result;
 }

@@ -1,5 +1,9 @@
 # openparser-sdk
 
+## 1.0.42
+
+No changes in this release.
+
 ## 1.0.41
 
 ### Patch Changes

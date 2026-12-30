@@ -170,6 +170,40 @@ function mistralErrorCode(payload: Record<string, unknown>): string | undefined 
   return undefined;
 }
 
+/** The answer of the API, read in full. */
+async function readAnswer(
+  response: Response,
+  maxResponseBytes: number
+): Promise<Record<string, unknown>> {
+  if (isRetryableStatus(response.status)) {
+    await response.body?.cancel().catch(() => undefined);
+    const headers = new Headers();
+    for (const name of ['retry-after', 'retry-after-ms']) {
+      const value = response.headers.get(name);
+      if (value) headers.set(name, value);
+    }
+    throw new MistralOcrError(
+      `Mistral OCR request failed HTTP ${response.status}`,
+      true,
+      response.status !== 429,
+      { status: response.status, headers }
+    );
+  }
+  if (!response.ok) {
+    const payload = await readBoundedJson(response, 8_192).catch(() => null);
+    const message = payload
+      ? mistralErrorMessage(payload, `HTTP ${response.status}`)
+      : `HTTP ${response.status}`;
+    throw new MistralOcrError(
+      `Mistral OCR request failed HTTP ${response.status}: ${message}`,
+      false,
+      false,
+      { status: response.status, code: payload ? mistralErrorCode(payload) : undefined }
+    );
+  }
+  return readBoundedJson(response, maxResponseBytes);
+}
+
 /**
  * Production Mistral OCR HTTP client: POST /v1/ocr, map via adapter convert.
  */
@@ -190,20 +224,24 @@ export function createHttpMistralOcrClient(options: HttpMistralOcrClientOptions)
         options: input.options,
       });
 
-      let response: Response;
+      let nativeResult: Record<string, unknown>;
       try {
-        response = await withRequestTimeout(
-          (requestSignal) =>
-            fetchImpl(`${baseUrl}/v1/ocr`, {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${options.apiKey}`,
-                'Content-Type': 'application/json',
-                Accept: 'application/json',
-              },
-              body: JSON.stringify(body),
-              signal: requestSignal,
-            }),
+        // The time limit and a cancellation also cover the body: an answer can stall after its headers.
+        nativeResult = await withRequestTimeout(
+          async (requestSignal) =>
+            readAnswer(
+              await fetchImpl(`${baseUrl}/v1/ocr`, {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${options.apiKey}`,
+                  'Content-Type': 'application/json',
+                  Accept: 'application/json',
+                },
+                body: JSON.stringify(body),
+                signal: requestSignal,
+              }),
+              maxResponseBytes
+            ),
           timeoutMs,
           input.signal,
           'request'
@@ -220,28 +258,6 @@ export function createHttpMistralOcrClient(options: HttpMistralOcrClientOptions)
         );
       }
 
-      if (isRetryableStatus(response.status)) {
-        throw new MistralOcrError(
-          `Mistral OCR request failed HTTP ${response.status}`,
-          true,
-          response.status !== 429,
-          { status: response.status }
-        );
-      }
-      if (!response.ok) {
-        const payload = await readBoundedJson(response, 8_192).catch(() => null);
-        const message = payload
-          ? mistralErrorMessage(payload, `HTTP ${response.status}`)
-          : `HTTP ${response.status}`;
-        throw new MistralOcrError(
-          `Mistral OCR request failed HTTP ${response.status}: ${message}`,
-          false,
-          false,
-          { status: response.status, code: payload ? mistralErrorCode(payload) : undefined }
-        );
-      }
-
-      const nativeResult = await readBoundedJson(response, maxResponseBytes);
       let canonical: MistralOcrParsedDocument;
       try {
         canonical = mapMistralOcrResponseToParsedDocument({

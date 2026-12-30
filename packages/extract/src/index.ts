@@ -96,6 +96,7 @@ export {
   finalValueAlignment,
   type ExtractionFieldAssessment,
 } from './grounding/field-alignment';
+export { groundableSchema } from './grounding/groundable-schema';
 export { buildExtractionLineage } from './grounding/lineage';
 export { ReviewLineagePathError, appendExtractionReviewLineage } from './grounding/review-lineage';
 export {

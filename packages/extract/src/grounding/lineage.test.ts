@@ -1017,6 +1017,48 @@ describe('buildExtractionLineage', () => {
     expect(Object.keys(large.entities).some((id) => id.includes('filler-'))).toBe(false);
   });
 
+  test('scores a cited form field by the words of its label and its answer', () => {
+    const part = (text: string, start: number) => ({
+      text,
+      spans: [{ start, end: start + text.length }],
+      element_ids: [],
+      locations: [],
+    });
+    const lineage = buildExtractionLineage({
+      output: { total: 125 },
+      grounding: {
+        mode: 'field',
+        fields: [
+          {
+            path: 'total',
+            citations: [{ ...grounding.fields[0]!.citations[0]!, element_id: 'field-1' }],
+          },
+        ],
+      },
+      parsedDocument: {
+        ...document,
+        elements: [
+          ...document.elements,
+          {
+            id: 'field-1',
+            kind: 'key_value',
+            key: part('Total', 0),
+            value: part('125.00', 6),
+            locations: document.elements[0]!.locations,
+          },
+        ],
+        // The answer is in a paragraph with other text, so the field has only its label.
+        relations: [
+          ...document.relations,
+          { type: 'contains', from_id: 'field-1', to_id: 'word-1' },
+        ],
+      },
+      llmModel: 'openai/gpt-5.6-terra',
+    });
+
+    expect(lineage.entities['source-element:field-1']?.confidence?.[0]?.score).toBe(0.64);
+  });
+
   test('excludes empty OCR word tokens from the cited-region aggregate', () => {
     const withBlankWord: ParsedDocument = {
       ...document,
@@ -1123,6 +1165,98 @@ describe('buildExtractionLineage', () => {
         }),
       ]),
     });
+  });
+
+  test('scores a cited table cell by its own words when the cell names its paragraph', () => {
+    const bbox = { left: 10, top: 10, right: 90, bottom: 20 };
+    const word = (
+      id: string,
+      start: number,
+      score: number
+    ): ParsedDocument['elements'][number] => ({
+      id,
+      kind: 'text',
+      role: 'word',
+      text: 'Yes',
+      spans: [{ start, end: start + 3 }],
+      locations: [],
+      languages: [],
+      confidence: { score, scope: 'recognition', calibrated: false },
+    });
+    const tableDocument: ParsedDocument = {
+      ...document,
+      text: 'Yes Yes',
+      markdown: '',
+      pages: [
+        {
+          ...document.pages[0]!,
+          element_ids: ['table-1', 'paragraph-1', 'word-1', 'word-2'],
+          reading_order: ['table-1'],
+        },
+      ],
+      elements: [
+        {
+          id: 'table-1',
+          kind: 'table',
+          row_count: 1,
+          column_count: 1,
+          cells: [
+            {
+              id: 'cell-1',
+              row_index: 0,
+              column_index: 0,
+              row_span: 1,
+              column_span: 1,
+              role: 'body',
+              text: 'Yes',
+              spans: [{ start: 4, end: 7 }],
+              locations: [],
+              element_ids: ['paragraph-1'],
+            },
+          ],
+          locations: [{ page_number: 1, bbox }],
+        },
+        {
+          id: 'paragraph-1',
+          kind: 'text',
+          role: 'paragraph',
+          text: 'Yes Yes',
+          spans: [{ start: 0, end: 7 }],
+          locations: [],
+          languages: [],
+        },
+        word('word-1', 0, 0.4),
+        word('word-2', 4, 0.99),
+      ],
+      relations: [
+        { type: 'contains', from_id: 'paragraph-1', to_id: 'word-1' },
+        { type: 'contains', from_id: 'paragraph-1', to_id: 'word-2' },
+      ],
+    };
+    const lineage = buildExtractionLineage({
+      output: { married: 'Yes' },
+      grounding: {
+        mode: 'field',
+        fields: [
+          {
+            path: 'married',
+            citations: [
+              {
+                element_id: 'table-1',
+                table_cell_id: 'cell-1',
+                page_number: 1,
+                bbox,
+                source_type: 'table',
+                granularity: 'table_cell',
+              },
+            ],
+          },
+        ],
+      },
+      parsedDocument: tableDocument,
+      llmModel: 'openai/gpt-5.6-terra',
+    });
+    expect(lineage.entities['source-cell:cell-1']?.confidence).toMatchObject([{ score: 0.99 }]);
   });
 
   test('does not aggregate unrelated words for a table-level citation', () => {

@@ -1,5 +1,6 @@
 import { ParsedDocumentSchema, type ParsedDocument } from '@openparser/schema';
 import { PDFDocument } from 'pdf-lib';
+import { appendPdfPages } from '../pdf-pages';
 import {
   mapLayoutResultsToParsedDocument as mapLayoutResultsToParsedDocumentPure,
   readDataInfoPages,
@@ -673,8 +674,7 @@ async function requestPdfPagesWithTimeoutBisect(input: {
   const prepareStartedAt = performance.now();
   try {
     const chunk = await PDFDocument.create();
-    const pages = await chunk.copyPages(input.source, input.pageIndexes);
-    for (const page of pages) chunk.addPage(page);
+    await appendPdfPages(chunk, input.source, input.pageIndexes);
     bytes = await chunk.save({ updateFieldAppearances: false });
     input.signal?.throwIfAborted();
   } catch (error) {

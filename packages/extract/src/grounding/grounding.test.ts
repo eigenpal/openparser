@@ -502,11 +502,115 @@ describe('grounding schema transform', () => {
         additionalProperties: false,
         $defs: { Dead: { type: 'string' } },
       })
-    ).toThrow(GroundingUnsupportedSchemaError);
+    ).not.toThrow();
+
+    const object = (key: string) => ({
+      type: 'object',
+      properties: { [key]: { type: 'string' } },
+      required: [key],
+      additionalProperties: false,
+    });
+    const holding = (value: unknown, $defs = {}) => ({
+      type: 'object',
+      properties: { value },
+      required: ['value'],
+      additionalProperties: false,
+      $defs,
+    });
+    const node = holding({ anyOf: [{ $ref: '#/$defs/Node' }, { type: 'null' }] });
+    for (const schema of [
+      holding({ anyOf: [object('a'), object('b')] }),
+      holding({ anyOf: [object('a'), { type: 'string' }] }),
+      holding({ $ref: '#/$defs/Node' }, { Node: node }),
+    ]) {
+      expect(() => assertGroundingSchemaSupported(schema)).toThrow(GroundingUnsupportedSchemaError);
+    }
+  });
+
+  test('takes nested models and optional fields as Pydantic and Zod write them', () => {
+    const party = {
+      type: 'object',
+      properties: { name: { type: 'string' } },
+      required: ['name'],
+      additionalProperties: false,
+    };
+    const optional = (field: object) => ({ anyOf: [field, { type: 'null' }], default: null });
+    const schema = {
+      type: 'object',
+      properties: {
+        seller: { $ref: '#/$defs/Party' },
+        buyer: { ...optional({ $ref: '#/$defs/Party' }), description: 'Who pays' },
+        currency: optional({ $ref: '#/$defs/Currency' }),
+        kind: { anyOf: [{ type: 'string', const: 'invoice' }, { type: 'null' }] },
+        issued: optional({ type: 'string', format: 'date' }),
+        total: { anyOf: [{ type: 'number' }, { type: 'string' }, { type: 'null' }] },
+        code: { type: ['string', 'number'] },
+      },
+      required: ['seller'],
+      additionalProperties: false,
+      $defs: { Party: party, Currency: { type: 'string', enum: ['EUR', 'USD'] } },
+    };
+    const before = structuredClone(schema);
+    const { values } = transformSchemaForGrounding(schema).properties as any;
+    expect(values.$defs).toBeUndefined();
+    expect(values.properties).toEqual({
+      seller: party,
+      buyer: { ...party, type: ['object', 'null'], default: null, description: 'Who pays' },
+      currency: { type: ['string', 'null'], enum: ['EUR', 'USD', null], default: null },
+      kind: { type: ['string', 'null'], enum: ['invoice', null] },
+      issued: { type: ['string', 'null'], format: 'date', default: null },
+      total: schema.properties.total,
+      code: schema.properties.code,
+    });
+    expect(transformIntentForPointer(compileTransformPlan(schema), '/issued')?.operation).toBe(
+      'date_time_format'
+    );
+    expect(schema).toEqual(before);
   });
 });
 
 describe('grounding unwrap and citation resolution', () => {
+  test('a form field is cited with its value, not only its label', () => {
+    const part = (text: string, page_number: number, left: number) => ({
+      text,
+      spans: [],
+      element_ids: [],
+      locations: [{ page_number, bbox: { left, top: 10, right: left + 50, bottom: 20 } }],
+    });
+    const citationOf = (valuePage: number) => {
+      const key = part('Name:', 1, 10);
+      const value = part('Jana', valuePage, 300);
+      const doc: ParsedDocument = {
+        ...SAMPLE_DOC,
+        pages: [1, 2].map((number) => ({
+          ...SAMPLE_DOC.pages[0]!,
+          number,
+          element_ids: number === 1 ? ['field'] : [],
+          reading_order: number === 1 ? ['field'] : [],
+        })),
+        elements: [
+          {
+            id: 'field',
+            kind: 'key_value',
+            key,
+            value,
+            locations: [...key.locations, ...value.locations],
+          },
+        ],
+      };
+      return buildGroundingResult([{ path: 'name', value: 'Jana', sourceIds: ['field'] }], doc)
+        .fields[0]?.citations[0];
+    };
+    expect(citationOf(1)).toMatchObject({
+      page_number: 1,
+      bbox: { left: 10, top: 10, right: 350, bottom: 20 },
+    });
+    expect(citationOf(2)).toMatchObject({
+      page_number: 2,
+      bbox: { left: 300, top: 10, right: 350, bottom: 20 },
+    });
+  });
+
   test('unwraps one record per leaf, verifies source ids, and drops unknowns', () => {
     const raw = {
       values: {

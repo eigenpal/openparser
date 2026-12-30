@@ -14,6 +14,7 @@ import type {
   TextSpan,
   TextStyle,
 } from '@openparser/schema';
+import { boxOnPage } from '../shared/box';
 import { parseCanonicalWithCapabilities } from '../shared/parse-canonical';
 import { renderCanonicalMarkdown } from '../shared/render';
 import {
@@ -24,6 +25,7 @@ import {
 } from '../shared/table';
 import { GoogleDocumentAiAdapterError } from './errors';
 import { GOOGLE_DOCAI_OCR_OUTPUT_CAPABILITIES, type GoogleDocAiOcrParsedDocument } from './output';
+import { writeSelectionMarksIntoText } from './selection-marks';
 
 export type GoogleDocumentAiProcessorType = 'OCR_PROCESSOR' | 'LAYOUT_PARSER_PROCESSOR';
 
@@ -165,10 +167,8 @@ function parsedOcrDocument(input: MapGoogleDocumentAiInput): ParsedDocument {
   return assembleDocument({
     documentId,
     response,
-    text: documentText,
+    ...writeSelectionMarksIntoText({ text: documentText, elements, relations }, pages),
     pages,
-    elements,
-    relations,
     assets,
   });
 }
@@ -437,7 +437,7 @@ function addGoogleVisualElements(
         format: 'plain',
         spans,
       });
-    } else if (normalized.includes('selection') || normalized.includes('checkbox')) {
+    } else if (/selection|checkbox|radio/.test(normalized)) {
       const nativeState = (
         readString(visual.state) ??
         readString(visual.detectedState) ??
@@ -862,19 +862,13 @@ function spansInside(child: TextSpan[], parent: TextSpan[]): boolean {
 function polygonBox(points: Point[], width: number, height: number): Geometry['bbox'] {
   const xs = points.map((point) => point.x);
   const ys = points.map((point) => point.y);
-  let left = Math.min(...xs);
-  let top = Math.min(...ys);
-  let right = Math.max(...xs);
-  let bottom = Math.max(...ys);
-  if (right <= left) {
-    if (right >= width) left = Math.max(0, width - Number.EPSILON);
-    else right = Math.min(width, left + Number.EPSILON);
-  }
-  if (bottom <= top) {
-    if (bottom >= height) top = Math.max(0, height - Number.EPSILON);
-    else bottom = Math.min(height, top + Number.EPSILON);
-  }
-  return { left, top, right, bottom };
+  const box = {
+    left: Math.min(...xs),
+    top: Math.min(...ys),
+    right: Math.max(...xs),
+    bottom: Math.max(...ys),
+  };
+  return boxOnPage(box, width, height);
 }
 
 /**

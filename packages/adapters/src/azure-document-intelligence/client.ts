@@ -375,7 +375,7 @@ export function createHttpAzureDiClient(options: HttpAzureDiClientOptions): {
                   'Ocp-Apim-Subscription-Key': options.apiKey,
                   'Content-Type': input.mediaType,
                 },
-                body: input.bytes,
+                body: input.bytes as Uint8Array<ArrayBuffer>,
                 signal: requestSignal,
                 // A pooled connection Azure already closed fails the upload
                 // mid-send, and a resend could bill twice. A fresh connection
